@@ -1,0 +1,347 @@
+"""Reading and writing the map the way the OpenStreetMap API 0.6 does.
+
+server.py sets DB and calls these under its lock. Elements come out in the
+API's JSON form; uploads are osmChange documents and return a diffResult.
+"""
+import json
+import xml.etree.ElementTree as ET
+
+import osmdb
+
+DB = None
+KINDS = ('node', 'way', 'relation')
+
+
+def rows(sql, args=()):
+    cur = DB.execute(sql, args); cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def in_list(col, ids):
+    ids = list(ids)
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        yield f'{col} IN ({",".join("?" * len(chunk))})', chunk
+
+
+# ---------- users ----------
+
+def changeset_users(cs_ids):
+    """changeset id -> (uid, display name)"""
+    out = {}
+    for cond, args in in_list('c.id', set(cs_ids)):
+        for c, uid, name in DB.execute(f'SELECT c.id, u.id, u.display_name FROM changesets c JOIN users u ON u.id = c.user_id WHERE {cond}', args):
+            out[c] = (uid, name)
+    return out
+
+
+def with_users(els):
+    who = changeset_users(e['changeset'] for e in els)
+    for e in els:
+        uid, name = who.get(e['changeset'], (1, osmdb.SYSTEM_USER))
+        e['user'] = name; e['uid'] = uid
+    return els
+
+
+def user_json(u, private=False):
+    n = DB.execute('SELECT COUNT(*) FROM changesets WHERE user_id = ?', (u['id'],)).fetchone()[0]
+    out = {'id': u['id'], 'display_name': u['display_name'], 'account_created': u['created'],
+           'description': u['description'], 'contributor_terms': {'agreed': True},
+           'roles': [u['role']] if u['role'] in ('admin', 'moderator') else [],
+           'changesets': {'count': n}, 'traces': {'count': 0},
+           'blocks': {'received': {'count': 0, 'active': 0}}}
+    if private:
+        out.update(languages=['en'], messages={'received': {'count': 0, 'unread': 0}, 'sent': {'count': 0}})
+    return out
+
+
+# ---------- current elements ----------
+
+def element(kind, row, extra):
+    e = {'type': kind, 'id': row['id']}
+    e.update(extra)
+    e.update({'timestamp': row['timestamp'], 'version': row['version'], 'changeset': row['changeset']})
+    if not row['visible']: e['visible'] = False
+    t = osmdb.tags_of(row['tags'])
+    if t: e['tags'] = t
+    return e
+
+
+def nodes_json(ids, users=True):
+    out = []
+    for cond, args in in_list('id', ids):
+        for r in rows(f'SELECT * FROM nodes WHERE {cond}', args):
+            out.append(element('node', r, {'lat': r['lat'], 'lon': r['lon']} if r['visible'] else {}))
+    return with_users(out) if users else out
+
+
+def ways_json(ids, users=True):
+    out = []
+    for cond, args in in_list('way_id', ids):
+        nds = {}
+        for w, n in DB.execute(f'SELECT way_id, node_id FROM way_nodes WHERE {cond} ORDER BY way_id, seq', args):
+            nds.setdefault(w, []).append(n)
+        for r in rows(f'SELECT * FROM ways WHERE {cond.replace("way_id", "id")}', args):
+            out.append(element('way', r, {'nodes': nds.get(r['id'], [])} if r['visible'] else {}))
+    return with_users(out) if users else out
+
+
+def relations_json(ids, users=True):
+    out = []
+    for cond, args in in_list('relation_id', ids):
+        mem = {}
+        for rel, t, ref, role in DB.execute(f'SELECT relation_id, type, ref, role FROM relation_members WHERE {cond} ORDER BY relation_id, seq', args):
+            mem.setdefault(rel, []).append({'type': t, 'ref': ref, 'role': role})
+        for r in rows(f'SELECT * FROM relations WHERE {cond.replace("relation_id", "id")}', args):
+            out.append(element('relation', r, {'members': mem.get(r['id'], [])} if r['visible'] else {}))
+    return with_users(out) if users else out
+
+
+def current(kind, ids):
+    return {'node': nodes_json, 'way': ways_json, 'relation': relations_json}[kind](ids)
+
+
+def map_bbox(minlon, minlat, maxlon, maxlat):
+    """Everything in a box, the way GET /api/0.6/map answers it: the nodes in
+    it, every way using one of them with all its nodes, and every relation
+    using any of these."""
+    node_ids = {r[0] for r in DB.execute(
+        'SELECT b.id FROM node_box b JOIN nodes n ON n.id = b.id WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ? AND n.visible = 1',
+        (minlat, maxlat, minlon, maxlon))}
+    way_ids = set()
+    for cond, args in in_list('node_id', node_ids):
+        way_ids |= {r[0] for r in DB.execute(f'SELECT DISTINCT way_id FROM way_nodes WHERE {cond}', args)}
+    visible = set()
+    for cond, args in in_list('id', way_ids):
+        visible |= {r[0] for r in DB.execute(f'SELECT id FROM ways WHERE visible = 1 AND {cond}', args)}
+    way_ids = visible
+    all_nodes = set(node_ids)
+    for cond, args in in_list('way_id', way_ids):
+        all_nodes |= {r[0] for r in DB.execute(f'SELECT node_id FROM way_nodes WHERE {cond}', args)}
+    rel_ids = set()
+    for t, ids in (('node', node_ids), ('way', way_ids)):
+        for cond, args in in_list('ref', ids):
+            rel_ids |= {r[0] for r in DB.execute(f"SELECT relation_id FROM relation_members WHERE type = '{t}' AND {cond}", args)}
+    for cond, args in in_list('ref', set(rel_ids)):
+        rel_ids |= {r[0] for r in DB.execute(f"SELECT relation_id FROM relation_members WHERE type = 'relation' AND {cond}", args)}
+    rels = [r for r in relations_json(rel_ids, False) if r.get('visible', True)]
+    return with_users(nodes_json(all_nodes, False) + ways_json(way_ids, False) + rels)
+
+
+def full(kind, i):
+    """A way with its nodes, a relation with its members (and their nodes)."""
+    if kind == 'way':
+        w = ways_json([i])
+        if not w: return None
+        return nodes_json(w[0].get('nodes', [])) + w
+    r = relations_json([i])
+    if not r: return None
+    mem = r[0].get('members', [])
+    ways = ways_json([m['ref'] for m in mem if m['type'] == 'way'])
+    nids = {m['ref'] for m in mem if m['type'] == 'node'} | {n for w in ways for n in w.get('nodes', [])}
+    return nodes_json(nids) + ways + relations_json([m['ref'] for m in mem if m['type'] == 'relation']) + r
+
+
+def parents(kind, i):
+    """Visible ways and relations that use this element."""
+    out = []
+    if kind == 'node':
+        out += [('way', r[0]) for r in DB.execute('SELECT DISTINCT w.id FROM way_nodes wn JOIN ways w ON w.id = wn.way_id WHERE wn.node_id = ? AND w.visible = 1', (i,))]
+    out += [('relation', r[0]) for r in DB.execute('SELECT DISTINCT r.id FROM relation_members m JOIN relations r ON r.id = m.relation_id WHERE m.type = ? AND m.ref = ? AND r.visible = 1', (kind, i))]
+    return out
+
+
+# ---------- history ----------
+
+def history(kind, i):
+    """Every version of an element, oldest first, in the API's JSON form."""
+    out = []
+    for r in rows(f'SELECT * FROM {kind}_history WHERE id = ? ORDER BY version', (i,)):
+        extra = {}
+        if r['visible']:
+            if kind == 'node': extra = {'lat': r['lat'], 'lon': r['lon']}
+            elif kind == 'way': extra = {'nodes': json.loads(r['nodes'])}
+            else: extra = {'members': [{'type': t, 'ref': ref, 'role': role} for t, ref, role in json.loads(r['members'])]}
+        out.append(element(kind, r, extra))
+    cur = current(kind, [i])
+    return with_users(out + [{k: v for k, v in e.items() if k not in ('user', 'uid')} for e in cur])
+
+
+def version(kind, i, v):
+    return next((e for e in history(kind, i) if e['version'] == v), None)
+
+
+def archive(kind, i):
+    """Copies an element's current version into its history table, before an
+    edit replaces it."""
+    if kind == 'node':
+        DB.execute('INSERT OR IGNORE INTO node_history SELECT id, version, lat, lon, visible, tags, changeset, timestamp FROM nodes WHERE id = ?', (i,))
+    elif kind == 'way':
+        nds = [r[0] for r in DB.execute('SELECT node_id FROM way_nodes WHERE way_id = ? ORDER BY seq', (i,))]
+        DB.execute('INSERT OR IGNORE INTO way_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM ways WHERE id = ?', (json.dumps(nds), i))
+    else:
+        mem = [list(r) for r in DB.execute('SELECT type, ref, role FROM relation_members WHERE relation_id = ? ORDER BY seq', (i,))]
+        DB.execute('INSERT OR IGNORE INTO relation_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM relations WHERE id = ?', (json.dumps(mem), i))
+
+
+# ---------- changesets ----------
+
+def changeset_json(r):
+    uid, name = changeset_users([r['id']]).get(r['id'], (1, osmdb.SYSTEM_USER))
+    out = {'type': 'changeset', 'id': r['id'], 'created_at': r['created'], 'open': r['closed'] is None,
+           'comments_count': 0, 'changes_count': r['num_changes'], 'user': name, 'uid': uid,
+           'tags': osmdb.tags_of(r['tags'])}
+    if r['closed']: out['closed_at'] = r['closed']
+    if r['min_lat'] is not None:
+        out.update(minlat=r['min_lat'], minlon=r['min_lon'], maxlat=r['max_lat'], maxlon=r['max_lon'])
+    return out
+
+
+def changeset_row(i):
+    r = rows('SELECT * FROM changesets WHERE id = ?', (i,))
+    return r[0] if r else None
+
+
+def changeset_contents(cs, limit=500, offset=0):
+    """(kind, id, version, action) of what a changeset did, by kind and id."""
+    parts = []
+    for kind in KINDS:
+        parts.append(f"SELECT '{kind}' AS kind, id, version, visible FROM {kind}s WHERE changeset = :cs")
+        parts.append(f"SELECT '{kind}' AS kind, id, version, visible FROM {kind}_history WHERE changeset = :cs")
+    q = ' UNION ALL '.join(parts) + ' ORDER BY kind, id, version LIMIT :lim OFFSET :off'
+    out = []
+    for kind, i, v, vis in DB.execute(q, {'cs': cs, 'lim': limit, 'off': offset}):
+        out.append((kind, i, v, 'delete' if not vis else 'create' if v == 1 else 'modify'))
+    return out
+
+
+# ---------- writing ----------
+
+class Conflict(Exception):
+    def __init__(self, code, msg): super().__init__(msg); self.code = code
+
+
+def upload(cs, xml_text):
+    """Applies an osmChange document in changeset cs; returns the diffResult.
+    The caller holds a transaction and rolls it back on Conflict."""
+    doc = ET.fromstring(xml_text)
+    placeholder = {k: {} for k in KINDS}
+    result = []
+    ts = osmdb.now()
+    box = [None, None, None, None]                  # min_lat, max_lat, min_lon, max_lon
+    def grow(lat, lon):
+        box[0] = lat if box[0] is None else min(box[0], lat); box[1] = lat if box[1] is None else max(box[1], lat)
+        box[2] = lon if box[2] is None else min(box[2], lon); box[3] = lon if box[3] is None else max(box[3], lon)
+    def grow_node(n):
+        r = DB.execute('SELECT lat, lon FROM nodes WHERE id = ?', (n,)).fetchone()
+        if r: grow(*r)
+    def real(kind, i):
+        i = int(i)
+        if i < 0:
+            if i not in placeholder[kind]: raise Conflict(400, f'Placeholder {kind} {i} not found')
+            return placeholder[kind][i]
+        return i
+    def tags(el): return {t.get('k'): t.get('v') for t in el.findall('tag')} or None
+    def check_version(kind, i, el):
+        row = DB.execute(f'SELECT version, visible FROM {kind}s WHERE id = ?', (i,)).fetchone()
+        if not row: raise Conflict(404, f'The {kind} with the id {i} was not found')
+        if int(el.get('version')) != row[0]:
+            raise Conflict(409, f'Version mismatch: Provided {el.get("version")}, server had: {row[0]} of {kind.capitalize()} {i}')
+        return row
+    def write(kind, i, el, ver, create):
+        t = tags(el); tj = json.dumps(t) if t else None
+        if kind == 'node':
+            lat, lon = float(el.get('lat')), float(el.get('lon'))
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180): raise Conflict(400, f'Node {i} is outside the world')
+            if create: DB.execute('INSERT INTO nodes (id, lat, lon, version, visible, tags, changeset, timestamp) VALUES (?,?,?,?,1,?,?,?)', (i, lat, lon, ver, tj, cs, ts))
+            else: DB.execute('UPDATE nodes SET lat=?, lon=?, version=?, visible=1, tags=?, changeset=?, timestamp=? WHERE id=?', (lat, lon, ver, tj, cs, ts, i))
+            DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
+            DB.execute('INSERT INTO node_box VALUES (?,?,?,?,?)', (i, lat, lat, lon, lon))
+            grow(lat, lon)
+        elif kind == 'way':
+            nds = [real('node', nd.get('ref')) for nd in el.findall('nd')]
+            if len(nds) < 2: raise Conflict(412, f'Way {i} must have at least two nodes')
+            for n in set(nds):
+                v = DB.execute('SELECT visible FROM nodes WHERE id = ?', (n,)).fetchone()
+                if not v or not v[0]: raise Conflict(412, f'Way {i} requires the nodes with id in ({n}), which either do not exist, or are not visible.')
+            if create: DB.execute('INSERT INTO ways (id, version, visible, tags, changeset, timestamp) VALUES (?,?,1,?,?,?)', (i, ver, tj, cs, ts))
+            else: DB.execute('UPDATE ways SET version=?, visible=1, tags=?, changeset=?, timestamp=? WHERE id=?', (ver, tj, cs, ts, i))
+            DB.execute('DELETE FROM way_nodes WHERE way_id = ?', (i,))
+            DB.executemany('INSERT INTO way_nodes VALUES (?,?,?)', [(i, s, n) for s, n in enumerate(nds)])
+            for n in nds[::max(1, len(nds) // 20)] + nds[-1:]: grow_node(n)
+        else:
+            mem = [(m.get('type'), real(m.get('type'), m.get('ref')), m.get('role') or '') for m in el.findall('member')]
+            for t, r, _ in mem:
+                v = DB.execute(f'SELECT visible FROM {t}s WHERE id = ?', (r,)).fetchone()
+                if not v or not v[0]: raise Conflict(412, f'Relation {i} requires the {t} with id {r}, which either does not exist, or is not visible.')
+            if create: DB.execute('INSERT INTO relations (id, version, visible, tags, changeset, timestamp) VALUES (?,?,1,?,?,?)', (i, ver, tj, cs, ts))
+            else: DB.execute('UPDATE relations SET version=?, visible=1, tags=?, changeset=?, timestamp=? WHERE id=?', (ver, tj, cs, ts, i))
+            DB.execute('DELETE FROM relation_members WHERE relation_id = ?', (i,))
+            DB.executemany('INSERT INTO relation_members VALUES (?,?,?,?,?)', [(i, s, t, r, role) for s, (t, r, role) in enumerate(mem)])
+    def used(kind, i):
+        if kind == 'node' and DB.execute('SELECT 1 FROM way_nodes wn JOIN ways w ON w.id = wn.way_id WHERE wn.node_id = ? AND w.visible = 1 LIMIT 1', (i,)).fetchone():
+            return True
+        return bool(DB.execute('SELECT 1 FROM relation_members m JOIN relations r ON r.id = m.relation_id WHERE m.type = ? AND m.ref = ? AND r.visible = 1 LIMIT 1', (kind, i)).fetchone())
+    for block in doc:
+        action = block.tag
+        for el in block:
+            kind = el.tag
+            if kind not in placeholder: continue
+            if action == 'create':
+                old = int(el.get('id'))
+                # ids are never reused, not even those of deleted elements
+                new = DB.execute(f'SELECT MAX(COALESCE((SELECT MAX(id) FROM {kind}s), 0), COALESCE((SELECT MAX(id) FROM {kind}_history), 0)) + 1').fetchone()[0]
+                placeholder[kind][old] = new
+                write(kind, new, el, 1, True)
+                result.append((kind, old, new, 1))
+            elif action == 'modify':
+                i = real(kind, el.get('id'))
+                row = check_version(kind, i, el)
+                archive(kind, i)
+                write(kind, i, el, row[0] + 1, False)
+                result.append((kind, int(el.get('id')), i, row[0] + 1))
+            elif action == 'delete':
+                i = real(kind, el.get('id'))
+                row = check_version(kind, i, el)
+                if not row[1]: raise Conflict(410, f'The {kind} with the id {i} has already been deleted')
+                if used(kind, i):
+                    if block.get('if-unused') is not None:
+                        result.append((kind, int(el.get('id')), i, row[0])); continue
+                    raise Conflict(412, f'{kind.capitalize()} {i} is still used.')
+                if kind == 'node': grow_node(i)
+                archive(kind, i)
+                DB.execute(f'UPDATE {kind}s SET visible = 0, version = ?, changeset = ?, timestamp = ? WHERE id = ?', (row[0] + 1, cs, ts, i))
+                if kind == 'node': DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
+                result.append((kind, int(el.get('id')), None, None))
+    changed = sum(1 for r in result)
+    if box[0] is not None:
+        DB.execute('''UPDATE changesets SET min_lat = MIN(COALESCE(min_lat, :a), :a), max_lat = MAX(COALESCE(max_lat, :b), :b),
+                      min_lon = MIN(COALESCE(min_lon, :c), :c), max_lon = MAX(COALESCE(max_lon, :d), :d) WHERE id = :cs''',
+                   {'a': box[0], 'b': box[1], 'c': box[2], 'd': box[3], 'cs': cs})
+    DB.execute('UPDATE changesets SET num_changes = num_changes + ? WHERE id = ?', (changed, cs))
+    out = ET.Element('diffResult', version='0.6', generator='OpenGTAMap')
+    for kind, old, new, ver in result:
+        a = {'old_id': str(old)}
+        if new is not None: a.update(new_id=str(new), new_version=str(ver))
+        ET.SubElement(out, kind, a)
+    return ET.tostring(out, encoding='unicode')
+
+
+# ---------- geometry for the website ----------
+
+def geometry(kind, i):
+    """GeoJSON geometry of an element's current version (or None)."""
+    if kind == 'node':
+        r = DB.execute('SELECT lat, lon, visible FROM nodes WHERE id = ?', (i,)).fetchone()
+        return {'type': 'Point', 'coordinates': [r[1], r[0]]} if r and r[2] else None
+    if kind == 'way':
+        pts = DB.execute('SELECT n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id = ? ORDER BY wn.seq', (i,)).fetchall()
+        v = DB.execute('SELECT visible FROM ways WHERE id = ?', (i,)).fetchone()
+        if not pts or not v or not v[0]: return None
+        return {'type': 'LineString', 'coordinates': [list(p) for p in pts]}
+    lines = []
+    for t, ref in DB.execute('SELECT type, ref FROM relation_members WHERE relation_id = ? ORDER BY seq', (i,)):
+        g = geometry(t, ref) if t != 'relation' else None
+        if g and g['type'] == 'LineString': lines.append(g['coordinates'])
+        elif g and g['type'] == 'Point': lines.append([g['coordinates'], g['coordinates']])
+    return {'type': 'MultiLineString', 'coordinates': lines} if lines else None

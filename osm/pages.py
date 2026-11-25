@@ -1,0 +1,293 @@
+"""The website around the editor: pages rendered on the server.
+
+Every value that comes from a user or the database goes through esc().
+Forms carry a CSRF token that server.py checks.
+"""
+import html, json, time, urllib.parse
+
+import osmdb
+
+BRAND = 'OpenGTAMap'
+esc = lambda s: html.escape(str(s if s is not None else ''), quote=True)
+KIND_LABEL = {'node': 'Node', 'way': 'Way', 'relation': 'Relation'}
+
+
+def ago(ts):
+    try:
+        t = time.mktime(time.strptime(ts, '%Y-%m-%dT%H:%M:%SZ')) - time.timezone
+    except (TypeError, ValueError):
+        return esc(ts)
+    s = max(0, time.time() - t)
+    for unit, n in (('year', 31536000), ('month', 2592000), ('day', 86400), ('hour', 3600), ('minute', 60)):
+        if s >= n:
+            k = int(s // n); text = f'{k} {unit}{"s" if k != 1 else ""} ago'; break
+    else:
+        text = 'just now'
+    return f'<time datetime="{esc(ts)}" title="{esc(ts)}">{text}</time>'
+
+
+def user_link(name):
+    return f'<a href="/user/{urllib.parse.quote(name)}">{esc(name)}</a>'
+
+
+def layout(title, body, user=None, csrf='', head='', page_class=''):
+    if user:
+        right = (f'<a class="who" href="/user/{urllib.parse.quote(user["display_name"])}">{esc(user["display_name"])}</a>'
+                 f'<a href="/account">Settings</a>'
+                 f'<form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}">'
+                 f'<button type="submit" class="link">Log out</button></form>')
+    else:
+        right = '<a href="/login">Log in</a><a class="button" href="/signup">Sign up</a>'
+    return f'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)} · {BRAND}</title>
+<link rel="stylesheet" href="/site.css">
+{head}
+</head>
+<body class="{page_class}">
+<header class="top">
+  <a class="brand" href="/">{BRAND}</a>
+  <nav class="main"><a href="/edit" id="nav-edit">Edit</a><a href="/history">History</a><a href="/copyright">Copyright</a></nav>
+  <nav class="user">{right}</nav>
+</header>
+{body}
+</body>
+</html>'''
+
+
+LEAFLET_HEAD = '<link rel="stylesheet" href="/leaflet/leaflet.css"><script src="/leaflet/leaflet.js"></script><script src="/site.js"></script>'
+
+
+def home(user, csrf, recent):
+    items = ''.join(changeset_item(c) for c in recent) or '<p class="muted">No edits yet.</p>'
+    body = f'''
+<main class="home">
+  <section class="map-pane"><div id="map" class="map" data-view="15/-0.00135/-0.00572"></div>
+    <a class="button primary edit-here" id="edit-here" href="/edit">Edit this area</a></section>
+  <aside class="side">
+    <h1>{BRAND}</h1>
+    <p>A free, editable map of Leonida, made by its players. Everyone can add roads, buildings,
+    places and points of interest; every change is kept, with its author.</p>
+    <p>{'<a class="button primary" href="/edit">Start editing</a>' if user else '<a class="button primary" href="/signup">Sign up to edit</a> <a class="button" href="/login">Log in</a>'}</p>
+    <h2>Recent changes</h2>
+    <ul class="changesets">{items}</ul>
+    <p><a href="/history">All changes</a></p>
+  </aside>
+</main>'''
+    return layout('Home', body, user, csrf, LEAFLET_HEAD, 'page-home')
+
+
+def changeset_item(c):
+    comment = c['tags'].get('comment') or '(no comment)'
+    return (f'<li><a class="comment" href="/changeset/{c["id"]}">{esc(comment)}</a>'
+            f'<span class="meta">{user_link(c["user"])} · {ago(c.get("closed_at") or c["created_at"])} · '
+            f'{c["changes_count"]} change{"s" if c["changes_count"] != 1 else ""} · #{c["id"]}</span></li>')
+
+
+def form_page(title, inner, user=None, csrf=''):
+    return layout(title, f'<main class="narrow"><h1>{esc(title)}</h1>{inner}</main>', user, csrf)
+
+
+def login_page(form_csrf, error='', name='', next_=''):
+    err = f'<p class="error">{esc(error)}</p>' if error else ''
+    return form_page('Log in', f'''{err}
+<form method="post" action="/login" class="stack">
+  <input type="hidden" name="csrf" value="{esc(form_csrf)}">
+  <input type="hidden" name="next" id="next" value="{esc(next_)}">
+  <label>Display name or email<input name="name" value="{esc(name)}" autocomplete="username" required autofocus></label>
+  <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit" class="button primary">Log in</button>
+</form>
+<p>New here? <a href="/signup">Create an account</a>.</p>
+<script>/* keep the map position the editor was opened at */
+var n = document.getElementById('next'); if (n.value && location.hash && n.value.indexOf('#') < 0) n.value += location.hash;</script>''')
+
+
+def signup_page(form_csrf, error='', values=None):
+    v = values or {}
+    err = f'<p class="error">{esc(error)}</p>' if error else ''
+    return form_page('Sign up', f'''{err}
+<form method="post" action="/signup" class="stack">
+  <input type="hidden" name="csrf" value="{esc(form_csrf)}">
+  <label>Display name<input name="name" value="{esc(v.get('name', ''))}" autocomplete="username" minlength="3" maxlength="40" required autofocus>
+    <small>Shown with every change you make.</small></label>
+  <label>Email<input type="email" name="email" value="{esc(v.get('email', ''))}" autocomplete="email" required>
+    <small>Never shown to anyone.</small></label>
+  <label>Password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+  <label>Password again<input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
+  <label class="check"><input type="checkbox" name="terms" value="1" required> I agree that what I add to the map is published under the
+    Open Database License (see the <a href="/copyright" target="_blank">copyright page</a>).</label>
+  <button type="submit" class="button primary">Create account</button>
+</form>
+<p>Already have an account? <a href="/login">Log in</a>.</p>''')
+
+
+def account_page(user, csrf, message='', error=''):
+    msg = (f'<p class="ok">{esc(message)}</p>' if message else '') + (f'<p class="error">{esc(error)}</p>' if error else '')
+    return form_page('Settings', f'''{msg}
+<form method="post" action="/account" class="stack">
+  <input type="hidden" name="csrf" value="{esc(csrf)}">
+  <label>About you<textarea name="description" rows="5" maxlength="2000">{esc(user['description'])}</textarea>
+    <small>Shown on your profile page.</small></label>
+  <h2>Change password</h2>
+  <label>Current password<input type="password" name="old" autocomplete="current-password"></label>
+  <label>New password<input type="password" name="new" autocomplete="new-password" minlength="8"></label>
+  <button type="submit" class="button primary">Save</button>
+</form>''', user, csrf)
+
+
+def history_page(user, csrf, items, older):
+    lis = ''.join(changeset_item(c) for c in items) or '<p class="muted">No changes.</p>'
+    more = f'<p><a class="button" href="/history?before={older}">Older changes</a></p>' if older else ''
+    return layout('History', f'<main class="narrow wide"><h1>Recent changes</h1><ul class="changesets">{lis}</ul>{more}</main>', user, csrf)
+
+
+def changeset_page(user, csrf, c, contents, page, per_page):
+    tags = ''.join(f'<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>' for k, v in c['tags'].items() if k != 'comment')
+    rows = ''.join(f'<li class="act-{a}"><span class="act">{a}</span> <a href="/{k}/{i}">{KIND_LABEL[k]} {i}</a> '
+                   f'<span class="muted">v{v}</span></li>' for k, i, v, a in contents)
+    nav = ''
+    if page > 0: nav += f'<a class="button" href="?page={page - 1}">Previous</a> '
+    if len(contents) == per_page: nav += f'<a class="button" href="?page={page + 1}">Next</a>'
+    bbox = json.dumps([c.get('minlat'), c.get('minlon'), c.get('maxlat'), c.get('maxlon')]) if 'minlat' in c else 'null'
+    status = f'Closed {ago(c["closed_at"])}' if c.get('closed_at') else 'Open'
+    body = f'''
+<main class="split">
+  <section class="detail">
+    <p class="crumb"><a href="/history">History</a> › Changeset #{c["id"]}</p>
+    <h1>{esc(c['tags'].get('comment') or '(no comment)')}</h1>
+    <p class="meta">By {user_link(c['user'])} · created {ago(c['created_at'])} · {status} · {c['changes_count']} changes</p>
+    {f'<table class="tags">{tags}</table>' if tags else ''}
+    <h2>Changed elements</h2>
+    <ul class="elements">{rows or '<li class="muted">Nothing.</li>'}</ul>
+    <p>{nav}</p>
+  </section>
+  <section class="map-pane"><div id="map" class="map" data-bbox='{bbox}'></div></section>
+</main>'''
+    return layout(f'Changeset #{c["id"]}', body, user, csrf, LEAFLET_HEAD, 'page-detail')
+
+
+def tag_table(tags, prev=None):
+    if not tags: return '<p class="muted">No tags.</p>'
+    out = []
+    for k in sorted(tags):
+        cls = ''
+        if prev is not None:
+            cls = ' class="added"' if k not in prev else (' class="changed"' if prev[k] != tags[k] else '')
+        out.append(f'<tr{cls}><th>{esc(k)}</th><td>{esc(tags[k])}</td></tr>')
+    removed = ''.join(f'<tr class="removed"><th>{esc(k)}</th><td>{esc(prev[k])}</td></tr>' for k in sorted(prev or {}) if k not in tags)
+    return f'<table class="tags">{"".join(out)}{removed}</table>'
+
+
+def element_page(user, csrf, kind, i, versions, parents, geom):
+    cur = versions[-1]
+    tags = cur.get('tags', {})
+    name = tags.get('name')
+    title = f'{KIND_LABEL[kind]}: {name} ({i})' if name else f'{KIND_LABEL[kind]} {i}'
+    deleted = cur.get('visible') is False
+    hist = []
+    for idx, v in enumerate(versions):
+        before = versions[idx - 1].get('tags', {}) if idx else None
+        state = 'deleted' if v.get('visible') is False else ''
+        hist.append(f'''<li class="{state}"><div class="vhead"><b>Version #{v["version"]}</b> · {user_link(v["user"])} ·
+          {ago(v["timestamp"])} · <a href="/changeset/{v["changeset"]}">changeset #{v["changeset"]}</a>{' · deleted' if state else ''}</div>
+          {'' if state else tag_table(v.get('tags', {}), before)}</li>''')
+    hist = ''.join(reversed(hist))
+    parts = ''
+    if kind == 'way' and not deleted:
+        parts = f'<p class="muted">{len(cur.get("nodes", []))} nodes</p>'
+    if kind == 'relation' and not deleted:
+        parts = '<ul class="elements">' + ''.join(
+            f'<li><a href="/{m["type"]}/{m["ref"]}">{KIND_LABEL[m["type"]]} {m["ref"]}</a> <span class="muted">{esc(m["role"])}</span></li>'
+            for m in cur.get('members', [])[:500]) + '</ul>'
+    par = ''.join(f'<li><a href="/{k}/{p}">{KIND_LABEL[k]} {p}</a></li>' for k, p in parents[:200])
+    edit = '' if deleted else f'<a class="button primary" href="/edit#id={kind[0]}{i}">Edit in the editor</a>'
+    body = f'''
+<main class="split">
+  <section class="detail">
+    <h1>{esc(title)}</h1>
+    <p>{edit}</p>
+    {'<p class="error">This element has been deleted.</p>' if deleted else ''}
+    <h2>Tags</h2>{'' if deleted else tag_table(tags)}
+    {f'<h2>Members</h2>{parts}' if kind == 'relation' else parts}
+    {f'<h2>Part of</h2><ul class="elements">{par}</ul>' if par else ''}
+    <h2 id="history">History</h2>
+    <ol class="versions">{hist}</ol>
+  </section>
+  <section class="map-pane"><div id="map" class="map" data-geom='{esc(json.dumps(geom)) if geom else "null"}'></div></section>
+</main>'''
+    return layout(title, body, user, csrf, LEAFLET_HEAD, 'page-detail')
+
+
+def user_page(viewer, csrf, u, changesets, older, stats):
+    items = ''.join(changeset_item(c) for c in changesets) or '<p class="muted">No edits yet.</p>'
+    more = f'<p><a class="button" href="?before={older}">Older changes</a></p>' if older else ''
+    admin = ''
+    if viewer and viewer['role'] == 'admin' and viewer['id'] != u['id'] and u['role'] != 'system':
+        action = 'unsuspend' if u['status'] == 'suspended' else 'suspend'
+        admin = (f'<form method="post" action="/user/{urllib.parse.quote(u["display_name"])}/{action}" class="inline">'
+                 f'<input type="hidden" name="csrf" value="{esc(csrf)}"><button class="button" type="submit">'
+                 f'{"Lift suspension" if action == "unsuspend" else "Suspend this account"}</button></form>')
+    role = {'admin': 'Administrator', 'system': 'System account', 'moderator': 'Moderator'}.get(u['role'], '')
+    body = f'''
+<main class="narrow wide">
+  <h1>{esc(u['display_name'])}</h1>
+  <p class="meta">Mapper since {ago(u['created'])}{' · ' + role if role else ''}{' · <b>suspended</b>' if u['status'] == 'suspended' else ''}
+    · {stats['changesets']} changesets · {stats['changes']} changes</p>
+  {f'<p class="about">{esc(u["description"])}</p>' if u['description'] else ''}
+  {admin}
+  <h2>Changes</h2>
+  <ul class="changesets">{items}</ul>{more}
+</main>'''
+    return layout(u['display_name'], body, viewer, csrf)
+
+
+def copyright_page(user, csrf):
+    return form_page('Copyright and licence', f'''
+<p>{BRAND} is an open, community-made map of Leonida.</p>
+<h2>Map data</h2>
+<p>The map data is available under the <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database
+License 1.0</a> (ODbL), as OpenStreetMap's is. You may copy, share and adapt it, as long as you credit
+"© {BRAND} contributors" and share what you build on the database under the same licence.</p>
+<p>By editing the map you agree that your contributions are published under these terms.</p>
+<h2>Sources</h2>
+<p>The map started as a vectorisation of the official GTA VI map as published by
+<a href="https://map.gtadb.org">GTADB</a> under the Creative Commons Attribution 4.0 licence
+("GTA VI Map Tiles (CC BY 4.0) — https://map.gtadb.org"), which is also the background in the editor.
+Everything since was added by the people listed in the <a href="/history">history</a>.</p>
+<h2>Software</h2>
+<p>The site's code is free software under the GNU General Public License, version 2. The editor is
+<a href="https://github.com/openstreetmap/iD">iD</a> (ISC licence), the editor of OpenStreetMap; the maps
+on this site use <a href="https://leafletjs.com">Leaflet</a> (BSD 2-Clause).</p>
+<p>Grand Theft Auto and Leonida are trademarks of Take-Two Interactive and Rockstar Games.
+{BRAND} is a fan project and is not affiliated with them.</p>''', user, csrf)
+
+
+def edit_page(user, csrf, token):
+    """iD below the site header, already logged in as the user."""
+    head = f'''<link rel="stylesheet" href="/id/iD.css"><link rel="stylesheet" href="/editor.css">
+<script>window.OGM = {json.dumps({'token': token, 'user': user['display_name']})};</script>'''
+    body = '''
+<div id="id-container"></div>
+<div id="lm-tools">
+  <button id="lm-union" type="button" title="Merge the selected touching areas into one (Shift+U)">Union areas</button>
+  <span id="lm-msg" role="status"></span>
+</div>
+<div id="lm-credit">Background: GTA VI Map Tiles (CC BY 4.0) — <a href="https://map.gtadb.org" target="_blank" rel="noopener">map.gtadb.org</a></div>
+<script src="/aes.js"></script>
+<script src="/subtle-shim.js"></script>
+<script src="/polygon-clipping.js"></script>
+<script src="/id/iD.min.js"></script>
+<script src="/editor.js"></script>'''
+    return layout('Edit', body, user, csrf, head, 'page-edit')
+
+
+def error_page(user, csrf, code, message):
+    return layout(str(code), f'<main class="narrow"><h1>{esc(message)}</h1><p><a href="/">Back to the map</a></p></main>', user, csrf)
+
+
+def authorize_error(message):
+    return error_page(None, '', 400, message)

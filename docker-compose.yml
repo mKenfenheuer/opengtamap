@@ -1,0 +1,15 @@
+services:
+
+  web:
+    image: ${OGM_IMAGE:-opengtamap:local}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:8810:8800"
+    environment:
+      OGM_CANONICAL_HOST: "opengtamap.org"
+      OGM_EDITOR_HOST: "editor.opengtamap.org"
+      # Traefik: its X-Forwarded-* and Cloudflare's CF-Connecting-IP are believed
+    volumes:
+      # leonida.db (the map, with users and history) and gtadb-tiles/
+      - /mnt/opengtamap/data:/data

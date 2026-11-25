@@ -1,0 +1,126 @@
+# OpenGTAMap
+
+An open, community-edited map of Leonida that works like openstreetmap.org:
+people sign up, edit the map in the browser with
+[iD](https://github.com/openstreetmap/iD) (the editor of openstreetmap.org),
+and every change is kept with its author and its earlier versions.
+Roads are ways with shared junction nodes, areas are closed ways or
+multipolygon relations, points of interest are tagged nodes, and everything
+carries OSM tags. iD's presets, tag editor, validator, undo and keyboard
+shortcuts all work.
+
+## Build the data
+
+Needs the Python 3.13 environment with vtracer (see
+`tools/vectorize_gtadb.py`), plus scikit-image, sknw, shapely and
+networkx, and the GTADB tiles in `source/gtadb`.
+
+```sh
+python tools/build_world.py --workers 6   # every 512 m square: vectorise, derive roads, about an hour
+python tools/merge_world.py               # squares -> osm/leonida.db
+```
+
+`build_world.py` writes one file per square to `build/world/cells/` and
+skips squares already done, so an interrupted run carries on.
+`merge_world.py` never overwrites an existing database unless given
+`--force`, and then copies it to `leonida.db.bak` first: once the database
+has been edited, it is the source of truth, not the build.
+
+What the build produces, as OSM tags:
+
+| From the map | Tags |
+| --- | --- |
+| Highway carriageways (one line each) | `highway=motorway` |
+| Streets and lanes | `highway=residential` (reclassify in the editor) |
+| Elevated railway | `railway=rail` |
+| Roofs | `building=yes` |
+| Lakes, rivers, canals | `natural=water` |
+| Dark green | `natural=wood` |
+| Light green | `landuse=grass` |
+| Sand | `natural=sand` |
+| Open highway ends the tracer could not resolve | `fixme=*` on the end node |
+
+## Run the site
+
+```sh
+osm/fetch_id.sh                            # once: iD, Leaflet and two small libraries into build/id
+python osm/server.py                       # prints the address to open
+```
+
+The server listens on every network interface (port 8800), so any browser on
+the local network can open the printed address. macOS asks once whether
+Python may accept incoming connections. It needs the Python environment with
+OpenCV (for the map tiles beyond zoom 18).
+
+| Page | What it shows |
+| --- | --- |
+| `/` | The map, recent changes, "Edit this area" |
+| `/edit` | iD, logged in as you (log in first) |
+| `/history` | Every changeset, newest first |
+| `/changeset/N` | One changeset: comment, author, extent, every element it touched |
+| `/node/N`, `/way/N`, `/relation/N` | An element: its tags, map, and every version with author and tag changes |
+| `/user/NAME` | A mapper's profile and changesets |
+| `/signup`, `/login`, `/account` | Accounts |
+| `/copyright` | Sources and licences |
+
+### Accounts
+
+- Anyone can sign up with a display name, an email address and a password.
+  The first person to sign up becomes administrator.
+- Passwords are stored as PBKDF2-SHA256 hashes. A login lasts 30 days
+  (HttpOnly cookie); after 10 failed attempts from one address, logins pause
+  for 10 minutes. Changing the password logs out every other browser.
+- Administrators can suspend an account on its profile page, which also logs
+  it out everywhere. More from the command line: `python osm/admin.py`
+  (`users`, `role`, `suspend`, `unsuspend`, `reassign`).
+- Email addresses are not verified: there is no mail server on a local
+  network. Add that before running the site in public.
+
+### Editing and history
+
+- `/edit` hands iD an API token for your browser session; logging out of the
+  site logs the editor out too. Other OSM editors (JOSM, for example) log in
+  with OAuth 2 and PKCE through `/oauth2/authorize` and `/oauth2/token`.
+- The API accepts only these tokens, never the site's cookie, so no other web
+  page can edit in a visitor's name. A changeset can only be written and
+  closed by its owner; saving over a newer version is refused (409), as on
+  openstreetmap.org.
+- Every edit moves the version it replaces into a history table
+  (`osmdb.py`), so nothing is ever lost. The API serves it as
+  `/api/0.6/{node|way|relation}/N/history` and `/N/VERSION`; iD's history
+  panel (Shift+Ctrl+H) shows it too.
+- iD calls the map **OpenGTAMap**: the server rewrites iD's interface texts
+  (`BRAND` in `server.py`), and "View on OpenGTAMap" opens the element's page.
+
+### In the editor
+
+- Data loads from zoom 16 on, as on openstreetmap.org.
+- The background is the official map (GTADB tiles, from
+  `tools/gtadb_tiles.py`), enlarged beyond zoom 18.
+- **Union areas** (button, or Shift+U) merges the selected touching areas
+  into one: roof faces into a building, pieces of a park into one park. iD
+  itself can only group areas into a multipolygon.
+- Districts: draw an area and pick a preset such as *Neighbourhood*
+  (`place=neighbourhood`) or *Suburb*; or a boundary relation.
+- Curves are polylines with nodes, as in OSM: add nodes on a bend, or use
+  *Circularize* (O), *Straighten* (S), *Square* (Q) and *Reflect*.
+- iD follows the browser's language; add `&locale=en` to the address for English.
+
+## Export
+
+```sh
+python osm/export.py                       # build/osm/leonida.osm and leonida.geojson
+```
+
+`leonida.osm` is plain OSM XML for the vector tile build (osmium, tilemaker,
+planetiler). The database itself (`leonida.db`, SQLite) is not committed;
+back it up or export it.
+
+## Coordinates
+
+The map's own (`data/crs.json`): longitude = X / 111320, latitude =
+Y / 111320, in in-game metres. Leonida lies around 0°/0°, where Web Mercator
+is undistorted, so iD's scale bar and lengths are in-game metres.
+
+Map tiles © GTADB.ORG and contributors, CC BY 4.0 ("GTA VI Map Tiles
+(CC BY 4.0) — https://map.gtadb.org").

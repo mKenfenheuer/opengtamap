@@ -1,0 +1,12 @@
+{
+  "description": "The map uses GTA VI in-game metres (X east, Y north), the coordinates the game, GTADB (map.gtadb.org) and collectible data use. They are written as degrees on the equator, where Web Mercator is undistorted to well under one part in a million at this size: lon = X / metres_per_degree, lat = Y / metres_per_degree.",
+  "metres_per_degree": 111320,
+  "poster": {
+    "note": "Legacy: the Rockstar poster, used only by tools/poster_tiles.py. Its pixels are NOT aligned with the in-game coordinates above; poster-traced data does not fit this map.",
+    "poster_file": "Leonida_Map_Poster_Printable.jpg",
+    "poster_size_px": [5775, 7900],
+    "poster_origin_px": [2887.5, 3950],
+    "metres_per_poster_px": 2.68224,
+    "degrees_per_poster_px": 2.40949e-5
+  }
+}

@@ -1,0 +1,13 @@
+# The image holds the site's code only; data and tiles come from a volume.
+source/
+build/
+editor/
+tools/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+**/__pycache__/
+.git/
+.DS_Store
+.env

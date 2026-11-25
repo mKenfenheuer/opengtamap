@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leonida map editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.8/dist/leaflet-geoman.css">
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<aside id="panel">
+  <header>
+    <h1>Leonida editor</h1>
+    <div id="status" class="muted">Loading…</div>
+  </header>
+
+  <section>
+    <label>Lines <select id="line-mode"></select></label>
+    <p class="muted small">Switch with <kbd>D</kbd>. Smooth curve puts a smooth road through your clicks.</p>
+  </section>
+  <section id="tools"></section>
+
+  <section id="props" hidden>
+    <h2>Selected <span id="props-id" class="muted"></span></h2>
+    <p id="draft-note" class="draft" hidden>Draft from the tracer. Fix it, or press <kbd>Enter</kbd> if it is right as it is.</p>
+    <label>Class <select id="f-class"></select></label>
+    <label>Name <input id="f-name" type="text" autocomplete="off" placeholder="e.g. Ocean Drive"></label>
+    <div class="line-only">
+      <label>Ref <input id="f-ref" type="text" autocomplete="off" placeholder="e.g. I-97"></label>
+      <div class="checks">
+        <label><input id="f-bridge" type="checkbox"> Bridge</label>
+        <label><input id="f-tunnel" type="checkbox"> Tunnel</label>
+        <label><input id="f-oneway" type="checkbox"> One-way</label>
+      </div>
+    </div>
+    <label class="place-only">Rank <select id="f-rank">
+      <option value="county">County</option><option value="city">City / town</option>
+      <option value="district">District</option><option value="neighbourhood">Neighbourhood</option>
+      <option value="island">Island</option><option value="water">Water body</option>
+      <option value="landmark">Landmark</option></select></label>
+    <label class="poi-only">Category <select id="f-category">
+      <option>landmark</option><option>shop</option><option>food</option><option>gas station</option>
+      <option>hospital</option><option>police</option><option>fire station</option><option>safehouse</option>
+      <option>garage</option><option>gun shop</option><option>clothing</option><option>bar / club</option>
+      <option>hotel</option><option>marina</option><option>helipad</option><option>other</option></select></label>
+    <label>Note <input id="f-note" type="text" autocomplete="off" placeholder="for the team, not shown in the app"></label>
+    <div class="row">
+      <button id="b-delete" class="danger">Delete <kbd>Del</kbd></button>
+      <button id="b-confirm">Done <kbd>Enter</kbd></button>
+    </div>
+  </section>
+
+  <section>
+    <h2>View</h2>
+    <p class="muted small">Background: the official in-game map, © GTADB.ORG and contributors, CC BY 4.0 (map.gtadb.org).</p>
+    <label>Map <input id="poster-opacity" type="range" min="0" max="1" step="0.05" value="1"> <kbd>Q</kbd></label>
+    <label>Drawing <input id="vector-opacity" type="range" min="0.1" max="1" step="0.05" value="1"></label>
+    <div id="groups" class="checks"></div>
+  </section>
+
+  <section>
+    <h2>Progress</h2>
+    <table id="stats"></table>
+  </section>
+
+  <section class="help muted">
+    <h2>Keys</h2>
+    <p>Pick a tool by its letter. Click to add points. Finish a line by clicking its last point, pressing <kbd>Enter</kbd> or right-clicking; close an area on its first point. <kbd>Backspace</kbd> drops the last point, <kbd>Esc</kbd> cancels. Hold <kbd>Alt</kbd> to stop snapping.</p>
+    <p>Click a feature to select and reshape it: drag vertices, drag a midpoint to add one, right-click a vertex to remove it.</p>
+    <p>Lines: <kbd>D</kbd> switches Smooth curve / Follow poster / Straight. Click on another road to make a junction there.</p>
+    <p><kbd>⌘Z</kbd> undo, <kbd>⇧⌘Z</kbd> redo, <kbd>⌘S</kbd> save now. Saving is automatic.</p>
+  </section>
+  <footer id="coords" class="muted"></footer>
+</aside>
+<div id="map"></div>
+<div id="hint" hidden></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.8/dist/leaflet-geoman.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

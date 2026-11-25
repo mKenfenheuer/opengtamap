@@ -1,0 +1,16 @@
+# Sources and everything built from them stay local: the GTADB tiles (fetched
+# with git, see README), the Rockstar poster (only ever a tracing reference),
+# vectorised squares, iD and the other vendored libraries.
+source/
+build/
+
+# The map database is large and binary; it lives on the server
+# (/mnt/opengtamap/data) and is exported with osm/export.py.
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+
+__pycache__/
+.DS_Store
+.env

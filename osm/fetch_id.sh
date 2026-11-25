@@ -1,0 +1,26 @@
+#!/bin/sh
+# Fetches the iD editor, polygon-clipping, aes-js and Leaflet into build/id,
+# where osm/server.py serves them from. All come from the npm registry;
+# iD is ISC-licensed, polygon-clipping and aes-js MIT, Leaflet BSD 2-Clause.
+set -eu
+ID_VERSION=2.42.3
+PC_VERSION=0.15.7
+AES_VERSION=3.1.2
+LEAFLET_VERSION=1.9.4
+DIR="$(cd "$(dirname "$0")/.." && pwd)/build/id"
+mkdir -p "$DIR/pc"
+cd "$DIR"
+curl -sSL "https://registry.npmjs.org/@openstreetmap/id/-/id-$ID_VERSION.tgz" -o id.tgz
+tar xzf id.tgz && rm id.tgz
+cd pc
+curl -sSL "https://registry.npmjs.org/polygon-clipping/-/polygon-clipping-$PC_VERSION.tgz" -o pc.tgz
+tar xzf pc.tgz && rm pc.tgz
+# aes-js (MIT): AES-CTR for browsers that withhold crypto.subtle on plain HTTP
+mkdir -p "$DIR/aes" && cd "$DIR/aes"
+curl -sSL "https://registry.npmjs.org/aes-js/-/aes-js-$AES_VERSION.tgz" -o aes.tgz
+tar xzf aes.tgz && rm aes.tgz
+# Leaflet (BSD 2-Clause): the maps on the website pages
+mkdir -p "$DIR/leaflet" && cd "$DIR/leaflet"
+curl -sSL "https://registry.npmjs.org/leaflet/-/leaflet-$LEAFLET_VERSION.tgz" -o leaflet.tgz
+tar xzf leaflet.tgz && rm leaflet.tgz
+echo "iD $ID_VERSION, polygon-clipping $PC_VERSION, aes-js $AES_VERSION and Leaflet $LEAFLET_VERSION in $DIR"
