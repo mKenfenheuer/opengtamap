@@ -58,7 +58,7 @@ def layout(title, body, user=None, csrf='', head='', page_class=''):
 </html>'''
 
 
-LEAFLET_HEAD = '<link rel="stylesheet" href="/leaflet/leaflet.css"><script src="/leaflet/leaflet.js"></script><script src="/site.js"></script>'
+LEAFLET_HEAD = '<link rel="stylesheet" href="/maplibre/maplibre-gl.css"><script src="/maplibre/maplibre-gl.js"></script><script src="/site.js"></script>'
 
 
 def home(user, csrf, recent):

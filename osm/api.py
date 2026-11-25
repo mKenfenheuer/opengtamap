@@ -10,6 +10,7 @@ import osmdb
 
 DB = None
 KINDS = ('node', 'way', 'relation')
+last_dirty = []          # boxes (minlat, maxlat, minlon, maxlon) the last upload changed
 
 
 def rows(sql, args=()):
@@ -278,6 +279,11 @@ def upload(cs, xml_text):
             else: DB.execute('UPDATE relations SET version=?, visible=1, tags=?, changeset=?, timestamp=? WHERE id=?', (ver, tj, cs, ts, i))
             DB.execute('DELETE FROM relation_members WHERE relation_id = ?', (i,))
             DB.executemany('INSERT INTO relation_members VALUES (?,?,?,?,?)', [(i, s, t, r, role) for s, (t, r, role) in enumerate(mem)])
+    touched = {k: set() for k in KINDS}
+    dirty = []                                      # boxes whose map tiles change
+    def node_was(i):
+        r = DB.execute('SELECT lat, lon FROM nodes WHERE id = ?', (i,)).fetchone()
+        if r: dirty.append((r[0], r[0], r[1], r[1]))
     def used(kind, i):
         if kind == 'node' and DB.execute('SELECT 1 FROM way_nodes wn JOIN ways w ON w.id = wn.way_id WHERE wn.node_id = ? AND w.visible = 1 LIMIT 1', (i,)).fetchone():
             return True
@@ -293,12 +299,15 @@ def upload(cs, xml_text):
                 new = DB.execute(f'SELECT MAX(COALESCE((SELECT MAX(id) FROM {kind}s), 0), COALESCE((SELECT MAX(id) FROM {kind}_history), 0)) + 1').fetchone()[0]
                 placeholder[kind][old] = new
                 write(kind, new, el, 1, True)
+                touched[kind].add(new)
                 result.append((kind, old, new, 1))
             elif action == 'modify':
                 i = real(kind, el.get('id'))
                 row = check_version(kind, i, el)
+                if kind == 'node': node_was(i)
                 archive(kind, i)
                 write(kind, i, el, row[0] + 1, False)
+                touched[kind].add(i)
                 result.append((kind, int(el.get('id')), i, row[0] + 1))
             elif action == 'delete':
                 i = real(kind, el.get('id'))
@@ -308,11 +317,29 @@ def upload(cs, xml_text):
                     if block.get('if-unused') is not None:
                         result.append((kind, int(el.get('id')), i, row[0])); continue
                     raise Conflict(412, f'{kind.capitalize()} {i} is still used.')
-                if kind == 'node': grow_node(i)
+                if kind == 'node': grow_node(i); node_was(i)
                 archive(kind, i)
+                touched[kind].add(i)
                 DB.execute(f'UPDATE {kind}s SET visible = 0, version = ?, changeset = ?, timestamp = ? WHERE id = ?', (row[0] + 1, cs, ts, i))
                 if kind == 'node': DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
                 result.append((kind, int(el.get('id')), None, None))
+    # extents of everything that changed shape, for the map tiles
+    ways = set(touched['way'])
+    for cond, args in in_list('node_id', touched['node']):
+        ways |= {r[0] for r in DB.execute(f'SELECT DISTINCT way_id FROM way_nodes WHERE {cond}', args)}
+    for w in ways:
+        dirty.extend(b for b in osmdb.way_box(DB, w) if b)
+    rels = set(touched['relation'])
+    for t, ids in (('way', ways), ('node', touched['node'])):
+        for cond, args in in_list('ref', ids):
+            rels |= {r[0] for r in DB.execute(f"SELECT DISTINCT relation_id FROM relation_members WHERE type = '{t}' AND {cond}", args)}
+    for r in rels:
+        dirty.extend(b for b in osmdb.relation_box(DB, r) if b)
+    for n in touched['node']:
+        row = DB.execute('SELECT lat, lon, visible FROM nodes WHERE id = ?', (n,)).fetchone()
+        if row and row[2]: dirty.append((row[0], row[0], row[1], row[1]))
+    global last_dirty
+    last_dirty = dirty
     changed = sum(1 for r in result)
     if box[0] is not None:
         DB.execute('''UPDATE changesets SET min_lat = MIN(COALESCE(min_lat, :a), :a), max_lat = MAX(COALESCE(max_lat, :b), :b),

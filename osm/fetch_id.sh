@@ -1,12 +1,13 @@
 #!/bin/sh
-# Fetches the iD editor, polygon-clipping, aes-js and Leaflet into build/id,
+# Fetches the iD editor, polygon-clipping, aes-js, Leaflet and MapLibre into build/id,
 # where osm/server.py serves them from. All come from the npm registry;
-# iD is ISC-licensed, polygon-clipping and aes-js MIT, Leaflet BSD 2-Clause.
+# iD is ISC-licensed, polygon-clipping and aes-js MIT, Leaflet BSD 2-Clause, MapLibre BSD 3-Clause.
 set -eu
 ID_VERSION=2.42.3
 PC_VERSION=0.15.7
 AES_VERSION=3.1.2
 LEAFLET_VERSION=1.9.4
+MAPLIBRE_VERSION=5.24.1
 DIR="$(cd "$(dirname "$0")/.." && pwd)/build/id"
 mkdir -p "$DIR/pc"
 cd "$DIR"
@@ -23,4 +24,8 @@ tar xzf aes.tgz && rm aes.tgz
 mkdir -p "$DIR/leaflet" && cd "$DIR/leaflet"
 curl -sSL "https://registry.npmjs.org/leaflet/-/leaflet-$LEAFLET_VERSION.tgz" -o leaflet.tgz
 tar xzf leaflet.tgz && rm leaflet.tgz
-echo "iD $ID_VERSION, polygon-clipping $PC_VERSION, aes-js $AES_VERSION and Leaflet $LEAFLET_VERSION in $DIR"
+# MapLibre GL JS (BSD 3-Clause): the map on the website, from OpenGTAMap's vector tiles
+mkdir -p "$DIR/maplibre" && cd "$DIR/maplibre"
+curl -sSL "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-$MAPLIBRE_VERSION.tgz" -o maplibre.tgz
+tar xzf maplibre.tgz && rm maplibre.tgz
+echo "iD $ID_VERSION, polygon-clipping $PC_VERSION, aes-js $AES_VERSION, Leaflet $LEAFLET_VERSION and MapLibre $MAPLIBRE_VERSION in $DIR"

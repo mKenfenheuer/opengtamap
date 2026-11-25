@@ -54,7 +54,7 @@ OpenCV (for the map tiles beyond zoom 18).
 
 | Page | What it shows |
 | --- | --- |
-| `/` | The map, recent changes, "Edit this area" |
+| `/` | The map (`#map=zoom/lat/lon`), recent changes, "Edit this area" |
 | `/edit` | iD, logged in as you (log in first) |
 | `/history` | Every changeset, newest first |
 | `/changeset/N` | One changeset: comment, author, extent, every element it touched |
@@ -62,6 +62,23 @@ OpenCV (for the map tiles beyond zoom 18).
 | `/user/NAME` | A mapper's profile and changesets |
 | `/signup`, `/login`, `/account` | Accounts |
 | `/copyright` | Sources and licences |
+
+### The map
+
+The home page, changeset and element pages show OpenGTAMap's own map: vector
+tiles rendered from the database (`tiles.py`, `/vt/{z}/{x}/{y}.pbf`, zoom 10
+to 16) and drawn by MapLibre GL JS with the style in `site.js`, in colours
+close to openstreetmap.org's. Land comes from the `natural=coastline` ways
+(land on their left, as in OSM); everything else from the tags.
+
+- Tiles are cached on disk (`vt-cache/` next to the database, or
+  `OGM_VT_CACHE`) and rendered on first request; zoom 10 to 13 are rendered
+  ahead at startup.
+- After every save the tiles the changed elements touch are deleted, so an
+  edit shows on the map at once (browsers keep a tile for a minute).
+- "Official map" switches to the GTADB tiles for comparison; iD keeps them
+  as its background for tracing.
+- Labels use the fonts of demotiles.maplibre.org.
 
 ### Accounts
 
@@ -72,7 +89,10 @@ OpenCV (for the map tiles beyond zoom 18).
   for 10 minutes. Changing the password logs out every other browser.
 - Administrators can suspend an account on its profile page, which also logs
   it out everywhere. More from the command line: `python osm/admin.py`
-  (`users`, `role`, `suspend`, `unsuspend`, `reassign`).
+  (`users`, `role`, `suspend`, `unsuspend`, `reassign`, `rename`,
+  `reset-link`, and `apply` for an osmChange file as one changeset).
+- There is no mail server: `admin.py reset-link NAME` prints a one-time link
+  (24 hours) at which the account sets a new password.
 - Email addresses are not verified: there is no mail server on a local
   network. Add that before running the site in public.
 

@@ -5,6 +5,8 @@
     python3 osm/admin.py role NAME admin|moderator|user
     python3 osm/admin.py suspend NAME | unsuspend NAME
     python3 osm/admin.py reassign FROM_NAME TO_NAME  # move every changeset of one account to another
+    python3 osm/admin.py apply FILE.osc --user NAME --comment TEXT
+                                                     # an osmChange file as one changeset of that account
     python3 osm/admin.py rename OLD_NAME NEW_NAME
     python3 osm/admin.py reset-link NAME [--base https://opengtamap.org]
                                                      # one-time link (24 h) to set the password
@@ -16,13 +18,16 @@ import argparse, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import osmdb, auth
+import json
+import osmdb, auth, api, tiles
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
-    ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link'])
+    ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link', 'apply'])
+    ap.add_argument('--user')
+    ap.add_argument('--comment', default='')
     ap.add_argument('--base', default='https://opengtamap.org')
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
@@ -50,6 +55,23 @@ def main():
         src, dst = need(a.args[0]), need(a.args[1])
         n = db.execute('UPDATE changesets SET user_id = ? WHERE user_id = ?', (dst['id'], src['id'])).rowcount
         print(f'{n} changesets moved from {src["display_name"]} to {dst["display_name"]}')
+    elif a.command == 'apply':
+        if not a.user: sys.exit('--user is required')
+        u = need(a.user)
+        text = open(a.args[0], encoding='utf-8').read()
+        api.DB = db
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            cs = db.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?)',
+                            (json.dumps({'comment': a.comment, 'created_by': 'OpenGTAMap admin.py'}), osmdb.now(), u['id'])).lastrowid
+            api.upload(cs, text)
+            db.execute('UPDATE changesets SET closed = ? WHERE id = ?', (osmdb.now(), cs))
+            db.execute('COMMIT')
+        except Exception:
+            db.execute('ROLLBACK'); raise
+        cache = os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache')
+        n = tiles.Tiles(a.db, cache).invalidate(api.last_dirty) if os.path.isdir(cache) else 0
+        print(f'changeset {cs} by {u["display_name"]}: {db.execute("SELECT num_changes FROM changesets WHERE id = ?", (cs,)).fetchone()[0]} changes, {n} map tiles to redraw')
     elif a.command == 'rename':
         u = need(a.args[0]); new = a.args[1]
         if not auth.NAME_RE.match(new): sys.exit('Not a valid display name')

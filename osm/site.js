@@ -1,43 +1,188 @@
-// Maps on the website pages: the official map as background, plus whatever
-// the page shows (a changeset's extent, an element's geometry). On the home
-// page, the "Edit" links follow the map.
+// The map on the website pages, drawn with MapLibre from OpenGTAMap's own
+// vector tiles (/vt/, see tiles.py), in colours close to openstreetmap.org's.
+// The official map (GTADB tiles) can be switched on for comparison. On the
+// home page the "Edit" links follow the map; changeset and element pages
+// outline what they show.
 (function () {
   'use strict';
+  var FONT = ['Noto Sans Regular'];
+  var FONT_BOLD = ['Noto Sans Bold'];
+
+  function zoomed(stops) { return ['interpolate', ['exponential', 1.6], ['zoom']].concat(stops); }
+
+  var ROADS = [
+    // class, fill, casing, widths at z10, z13, z16, z20 (fill)
+    ['motorway', '#e892a2', '#dc2a67', [1.2, 2.5, 7, 22]],
+    ['trunk', '#f9b29c', '#c84e2f', [1.1, 2.3, 7, 22]],
+    ['primary', '#fcd6a4', '#a06b00', [1, 2.2, 6.5, 20]],
+    ['secondary', '#f7fabf', '#707d05', [0.8, 2, 6, 18]],
+    ['tertiary', '#ffffff', '#8f8f8f', [0.5, 1.6, 5.5, 16]],
+    ['minor', '#ffffff', '#bbbbbb', [0.3, 1, 4.5, 14]],
+    ['service', '#ffffff', '#bbbbbb', [0.2, 0.6, 2.5, 8]]
+  ];
+
+  function roadLayers(brunnel) {
+    var out = [];
+    var filterBrunnel = brunnel === 'bridge' ? ['==', ['get', 'brunnel'], 'bridge']
+      : brunnel === 'tunnel' ? ['==', ['get', 'brunnel'], 'tunnel']
+        : ['!', ['has', 'brunnel']];
+    var rev = ROADS.slice().reverse();
+    rev.forEach(function (r) {
+      var w = r[3];
+      out.push({
+        id: 'road-' + (brunnel || 'ground') + '-casing-' + r[0], type: 'line', source: 'ogm', 'source-layer': 'road',
+        filter: ['all', ['==', ['get', 'class'], r[0]], filterBrunnel],
+        layout: { 'line-cap': brunnel ? 'butt' : 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': brunnel === 'bridge' ? '#555555' : r[2],
+          'line-width': zoomed([10, w[0] + 0.6, 13, w[1] + 1, 16, w[2] + 2, 20, w[3] + 4]),
+          'line-dasharray': brunnel === 'tunnel' ? [1, 1] : [1, 0],
+          'line-opacity': brunnel === 'tunnel' ? 0.6 : 1
+        }
+      });
+    });
+    rev.forEach(function (r) {
+      var w = r[3];
+      out.push({
+        id: 'road-' + (brunnel || 'ground') + '-' + r[0], type: 'line', source: 'ogm', 'source-layer': 'road',
+        filter: ['all', ['==', ['get', 'class'], r[0]], filterBrunnel],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': brunnel === 'tunnel' ? '#f3f3f3' : r[1],
+          'line-width': zoomed([10, w[0], 13, w[1], 16, w[2], 20, w[3]])
+        }
+      });
+    });
+    return out;
+  }
+
+  function style(origin) {
+    var landuse = [
+      ['residential', '#e0dfdf'], ['commercial', '#f2dad9'], ['industrial', '#ebdbe8'], ['military', '#f3e3dd'],
+      ['farmland', '#eef0d5'], ['grass', '#cdebb0'], ['scrub', '#c8d7ab'], ['wood', '#add19e'], ['wetland', '#d6e8d0'],
+      ['park', '#c8facc'], ['golf', '#def6c0'], ['pitch', '#aae0cb'], ['cemetery', '#aacbaf'], ['sand', '#f5e9c6'],
+      ['rock', '#eee5dc'], ['airport', '#e9e7e2'], ['parking', '#eeeeee'], ['pedestrian', '#dddde8'],
+      ['school', '#ffffe5'], ['hospital', '#ffffe5']
+    ];
+    var color = ['match', ['get', 'class']];
+    landuse.forEach(function (l) { color.push(l[0], l[1]); });
+    color.push('#e8e4dc');
+    return {
+      version: 8,
+      glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+      sources: {
+        ogm: { type: 'vector', tiles: [origin + '/vt/{z}/{x}/{y}.pbf'], minzoom: 10, maxzoom: 16,
+          attribution: '© <a href="/copyright">OpenGTAMap contributors</a> (ODbL)' },
+        gtadb: { type: 'raster', tiles: [origin + '/tiles/{z}/{x}/{y}.jpg'], tileSize: 256, minzoom: 11, maxzoom: 18,
+          attribution: 'Official map: GTA VI Map Tiles (CC BY 4.0) — <a href="https://map.gtadb.org">map.gtadb.org</a>' }
+      },
+      layers: [
+        { id: 'sea', type: 'background', paint: { 'background-color': '#aad3df' } },
+        { id: 'land', type: 'fill', source: 'ogm', 'source-layer': 'land', paint: { 'fill-color': '#f2efe9' } },
+        { id: 'landuse', type: 'fill', source: 'ogm', 'source-layer': 'landuse', paint: { 'fill-color': color } },
+        { id: 'water', type: 'fill', source: 'ogm', 'source-layer': 'water', paint: { 'fill-color': '#aad3df' } },
+        { id: 'waterway', type: 'line', source: 'ogm', 'source-layer': 'waterway',
+          paint: { 'line-color': '#aad3df', 'line-width': zoomed([10, 0.8, 16, 3, 20, 10]) } },
+        { id: 'aeroway', type: 'line', source: 'ogm', 'source-layer': 'aeroway',
+          paint: { 'line-color': '#bbbbcc', 'line-width': zoomed([12, ['match', ['get', 'class'], 'runway', 3, 1], 16, ['match', ['get', 'class'], 'runway', 30, 10], 20, ['match', ['get', 'class'], 'runway', 120, 40]]) } },
+        { id: 'building', type: 'fill', source: 'ogm', 'source-layer': 'building', minzoom: 14,
+          paint: { 'fill-color': '#d9d0c9', 'fill-outline-color': '#b9a99c', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0.4, 16, 1] } }
+      ]
+        .concat(roadLayers('tunnel'))
+        .concat([
+          { id: 'path', type: 'line', source: 'ogm', 'source-layer': 'road', filter: ['==', ['get', 'class'], 'path'],
+            paint: { 'line-color': '#fa8072', 'line-width': zoomed([14, 0.8, 18, 2]), 'line-dasharray': [2, 1.5] } },
+          { id: 'track', type: 'line', source: 'ogm', 'source-layer': 'road', filter: ['==', ['get', 'class'], 'track'],
+            paint: { 'line-color': '#996600', 'line-width': zoomed([14, 0.8, 18, 2.5]), 'line-dasharray': [3, 2] } }
+        ])
+        .concat(roadLayers(null))
+        .concat([
+          { id: 'rail', type: 'line', source: 'ogm', 'source-layer': 'rail',
+            paint: { 'line-color': '#707070', 'line-width': zoomed([11, 1, 16, 3, 20, 6]) } },
+          { id: 'rail-dash', type: 'line', source: 'ogm', 'source-layer': 'rail', minzoom: 13,
+            paint: { 'line-color': '#ffffff', 'line-width': zoomed([13, 0.5, 16, 1.5, 20, 3]), 'line-dasharray': [3, 3] } }
+        ])
+        .concat(roadLayers('bridge'))
+        .concat([
+          { id: 'boundary', type: 'line', source: 'ogm', 'source-layer': 'boundary',
+            paint: { 'line-color': '#9e7cb5', 'line-width': 1.5, 'line-dasharray': [4, 2] } },
+          { id: 'gtadb', type: 'raster', source: 'gtadb', layout: { visibility: 'none' } },
+          { id: 'road-label', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 14,
+            filter: ['has', 'name'],
+            layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': zoomed([14, 10, 18, 14]) },
+            paint: { 'text-color': '#333333', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
+          { id: 'water-label', type: 'symbol', source: 'ogm', 'source-layer': 'waterway', minzoom: 13, filter: ['has', 'name'],
+            layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12 },
+            paint: { 'text-color': '#2a6f97', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } },
+          { id: 'poi', type: 'circle', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['!', ['has', 'area']],
+            paint: { 'circle-radius': 4, 'circle-color': '#8a5a2b', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5 } },
+          { id: 'poi-label', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['has', 'name'],
+            layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top' },
+            paint: { 'text-color': '#6b4a26', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
+          { id: 'place-label', type: 'symbol', source: 'ogm', 'source-layer': 'place',
+            layout: { 'text-field': ['get', 'name'], 'text-font': FONT_BOLD,
+              'text-size': ['match', ['get', 'rank'], 0, 22, 1, 20, 2, 17, 3, 15, 4, 14, 13],
+              'text-transform': ['case', ['<=', ['get', 'rank'], 2], 'uppercase', 'none'], 'text-letter-spacing': 0.05 },
+            paint: { 'text-color': '#222222', 'text-halo-color': '#ffffff', 'text-halo-width': 2 } }
+        ])
+    };
+  }
+
   function init() {
     var el = document.getElementById('map');
-    if (!el || !window.L) return;
-    var map = L.map(el, { minZoom: 11, maxZoom: 20, zoomControl: true, attributionControl: true });
-    L.tileLayer('/tiles/{z}/{x}/{y}.jpg', {
-      minZoom: 11, maxZoom: 20, maxNativeZoom: 20,
-      attribution: 'Data © <a href="/copyright">OpenGTAMap contributors</a> (ODbL) · Background: GTA VI Map Tiles (CC BY 4.0) — <a href="https://map.gtadb.org">map.gtadb.org</a>'
-    }).addTo(map);
-    map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-
+    if (!el || !window.maplibregl) return;
     var view = el.getAttribute('data-view');
     var bbox = el.getAttribute('data-bbox');
     var geom = el.getAttribute('data-geom');
-    var style = { color: '#ff3b6b', weight: 4, opacity: 0.9, fillOpacity: 0.15 };
-    if (geom && geom !== 'null') {
-      var layer = L.geoJSON(JSON.parse(geom), {
-        style: style,
-        pointToLayer: function (f, ll) { return L.circleMarker(ll, { radius: 8, color: '#ff3b6b', weight: 3 }); }
-      }).addTo(map);
-      var b = layer.getBounds();
-      if (b.isValid()) map.fitBounds(b, { maxZoom: 18, padding: [30, 30] });
-    } else if (bbox && bbox !== 'null') {
-      var c = JSON.parse(bbox);
-      var r = L.rectangle([[c[0], c[1]], [c[2], c[3]]], style).addTo(map);
-      map.fitBounds(r.getBounds(), { maxZoom: 18, padding: [30, 30] });
-    } else {
-      var saved = null;
-      try { saved = JSON.parse(localStorage.getItem('ogm-view')); } catch (e) { /* none */ }
-      var v = (view || '15/0/0').split('/').map(Number);
-      if (saved) map.setView([saved[1], saved[2]], saved[0]); else map.setView([v[1], v[2]], v[0]);
+    var center = [-0.00572, -0.00135], zoom = 14;
+    if (view) {
+      var v = view.split('/').map(Number); center = [v[2], v[1]]; zoom = v[0] - 1;
+      try {
+        var saved = JSON.parse(localStorage.getItem('ogm-view'));
+        if (saved) { center = [saved[2], saved[1]]; zoom = saved[0]; }
+      } catch (e) { /* none */ }
     }
+    var map = new maplibregl.Map({
+      container: el, style: style(window.location.origin), center: center, zoom: zoom,
+      minZoom: 10, maxZoom: 20, attributionControl: { compact: false }, dragRotate: false, pitchWithRotate: false,
+      hash: view ? 'map' : false              // the home page keeps its place in the address, as on openstreetmap.org
+    });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
-    // keep the Edit links at this place
+    // the official map, for comparison
+    var toggle = document.createElement('button');
+    toggle.type = 'button'; toggle.className = 'map-toggle'; toggle.textContent = 'Official map';
+    toggle.title = 'Show the official GTA VI map (GTADB) instead of OpenGTAMap';
+    el.appendChild(toggle);
+    toggle.addEventListener('click', function () {
+      var on = map.getLayoutProperty('gtadb', 'visibility') !== 'visible';
+      map.setLayoutProperty('gtadb', 'visibility', on ? 'visible' : 'none');
+      toggle.classList.toggle('on', on);
+      toggle.textContent = on ? 'OpenGTAMap' : 'Official map';
+    });
+
+    map.on('load', function () {
+      var focus = null;
+      if (geom && geom !== 'null') focus = { type: 'Feature', properties: {}, geometry: JSON.parse(geom) };
+      else if (bbox && bbox !== 'null') {
+        var c = JSON.parse(bbox);
+        focus = { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[c[1], c[0]], [c[3], c[0]], [c[3], c[2]], [c[1], c[2]], [c[1], c[0]]]] } };
+      }
+      if (!focus) return;
+      map.addSource('focus', { type: 'geojson', data: focus });
+      map.addLayer({ id: 'focus-fill', type: 'fill', source: 'focus', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#ff3b6b', 'fill-opacity': 0.12 } });
+      map.addLayer({ id: 'focus-line', type: 'line', source: 'focus', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#ff3b6b', 'line-width': 4 } });
+      map.addLayer({ id: 'focus-point', type: 'circle', source: 'focus', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 8, 'circle-color': 'rgba(255,59,107,0.25)', 'circle-stroke-color': '#ff3b6b', 'circle-stroke-width': 3 } });
+      var b = new maplibregl.LngLatBounds();
+      (function walk(x) { if (typeof x[0] === 'number') b.extend(x); else x.forEach(walk); })(focus.geometry.coordinates);
+      map.fitBounds(b, { padding: 40, maxZoom: 17, duration: 0 });
+    });
+
+    // keep the Edit links at this place (iD counts zoom levels of 256 px tiles: one more)
     function sync() {
-      var c = map.getCenter(), z = Math.max(16, Math.round(map.getZoom()));
+      var c = map.getCenter(), z = Math.max(16, Math.round(map.getZoom() + 1));
       var hash = '#map=' + z + '.00/' + c.lat.toFixed(5) + '/' + c.lng.toFixed(5);
       ['edit-here', 'nav-edit'].forEach(function (id) {
         var a = document.getElementById(id);

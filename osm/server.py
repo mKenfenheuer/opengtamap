@@ -14,7 +14,9 @@ It works like openstreetmap.org on a small scale:
 - /api/0.6/ is the OpenStreetMap API 0.6 for map data, changesets, users and
   history (api.py), backed by the SQLite database (osmdb.py);
 - /history, /changeset/N, /node|way|relation/N and /user/NAME show who
-  changed what, with every earlier version of every element.
+  changed what, with every earlier version of every element;
+- /vt/{z}/{x}/{y}.pbf is the map itself, as vector tiles rendered from the
+  database (tiles.py), which the website draws with MapLibre.
 
 Also served: the GTADB map tiles as background (build/gtadb-tiles, from
 tools/gtadb_tiles.py, enlarged on the fly beyond zoom 18), and iD,
@@ -28,7 +30,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import osmdb, auth, api, pages
+import osmdb, auth, api, pages, tiles
 
 # paths and hosting, overridable from the environment (see docker-compose.yml)
 VENDOR = os.environ.get('OGM_VENDOR') or os.path.join(ROOT, 'build', 'id')
@@ -36,6 +38,7 @@ ID_DIST = os.path.join(VENDOR, 'package', 'dist')
 POLYCLIP = os.path.join(VENDOR, 'pc', 'package', 'dist', 'polygon-clipping.umd.min.js')
 AESJS = os.path.join(VENDOR, 'aes', 'package', 'index.js')
 LEAFLET = os.path.join(VENDOR, 'leaflet', 'package', 'dist')
+MAPLIBRE = os.path.join(VENDOR, 'maplibre', 'package', 'dist')
 TILES = os.environ.get('OGM_TILES') or os.path.join(ROOT, 'build', 'gtadb-tiles')
 CANONICAL_HOST = os.environ.get('OGM_CANONICAL_HOST', '')        # e.g. opengtamap.org
 EDITOR_HOST = os.environ.get('OGM_EDITOR_HOST', '')              # e.g. editor.opengtamap.org
@@ -44,6 +47,7 @@ TRUSTED_PROXIES = {a.strip() for a in os.environ.get('OGM_TRUSTED_PROXIES', '').
 BRAND = pages.BRAND                    # what iD calls the map instead of OpenStreetMap
 LOCK = threading.RLock()
 DB = None
+MAP = None                             # tiles.Tiles: the vector tiles of the map
 SESSION_COOKIE, FORM_COOKIE = 'ogm_session', 'ogm_form'
 _locales = {}
 _failed_logins = {}                    # address -> [timestamps]
@@ -85,8 +89,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        cacheable = self.path.startswith(('/tiles/', '/id/', '/leaflet/', '/polygon-clipping.js', '/aes.js'))
-        self.send_header('Cache-Control', 'max-age=3600' if cacheable and code == 200 else 'no-store')
+        cacheable = self.path.startswith(('/tiles/', '/id/', '/leaflet/', '/maplibre/', '/polygon-clipping.js', '/aes.js'))
+        if self.path.startswith('/vt/') and code == 200:
+            self.send_header('Cache-Control', 'public, max-age=60')      # edits show within a minute
+        else:
+            self.send_header('Cache-Control', 'max-age=3600' if cacheable and code == 200 else 'no-store')
         if ctype.startswith('text/html'):
             self.send_header('X-Frame-Options', 'SAMEORIGIN')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -194,6 +201,14 @@ class Handler(BaseHTTPRequestHandler):
             if CANONICAL_HOST and EDITOR_HOST and h == EDITOR_HOST:
                 return self.send(301, b'', 'text/plain', {'Location': f'https://{CANONICAL_HOST}/edit'})
             if p.startswith('/api/'): return self.api_get(p, q)
+            if p.startswith('/vt/'):
+                m = re.fullmatch(r'/vt/(\d+)/(\d+)/(\d+)\.pbf', p)
+                data = MAP.get(*map(int, m.groups())) if m else None
+                if data is None: return self.send(404, 'no tile', 'text/plain')
+                return self.send(200, data, 'application/vnd.mapbox-vector-tile')
+            if p.startswith('/maplibre/'):
+                f = self.under(MAPLIBRE, p[len('/maplibre/'):])
+                return self.file(f) if f else self.send(404, 'not found', 'text/plain')
             if p.startswith('/tiles/'):
                 m = re.fullmatch(r'/tiles/(\d+)/(\d+)/(\d+)\.jpg', p)
                 return self.tile(*map(int, m.groups())) if m else self.send(404, 'not found', 'text/plain')
@@ -492,13 +507,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 diff = api.upload(cs, text)
                 DB.execute('COMMIT')
+                dirty = list(api.last_dirty)
             except api.Conflict as c:
                 DB.execute('ROLLBACK'); return self.send(c.code, str(c), 'text/plain')
             except ET.ParseError as e:
                 DB.execute('ROLLBACK'); return self.send(400, f'Cannot parse the upload: {e}', 'text/plain')
             except Exception:
                 DB.execute('ROLLBACK'); raise
-        print(f'{osmdb.now()} {u["display_name"]} saved changeset {cs}', flush=True)
+        n = MAP.invalidate(dirty)
+        print(f'{osmdb.now()} {u["display_name"]} saved changeset {cs} ({n} map tiles to redraw)', flush=True)
         return self.send(200, diff, 'text/xml; charset=utf-8')
 
     def do_PUT(self):
@@ -575,9 +592,11 @@ if __name__ == '__main__':
     ap.add_argument('--db', default=os.environ.get('OGM_DB') or os.path.join(HERE, 'leonida.db'))
     a = ap.parse_args()
     if not os.path.exists(a.db): sys.exit(f'{a.db} not found: build it with tools/merge_world.py')
-    if not os.path.isdir(ID_DIST) or not os.path.isdir(LEAFLET): sys.exit(f'iD or Leaflet not found in {VENDOR}: run osm/fetch_id.sh')
+    if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
     DB = osmdb.connect(a.db)
     api.DB = DB
+    MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'))
+    threading.Thread(target=MAP.prewarm, daemon=True).start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f'{BRAND}: http://{lan_address()}:{a.port}/  (and http://localhost:{a.port}/)', flush=True)
     srv.serve_forever()

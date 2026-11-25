@@ -1,0 +1,406 @@
+"""The map itself: vector tiles rendered from the database.
+
+    GET /vt/{z}/{x}/{y}.pbf          Mapbox Vector Tiles, zoom 10 to 16
+
+Layers, in the spirit of OpenMapTiles: land (from the coastline), landuse,
+water, waterway, building, road, rail, aeroway, boundary, place, poi. The
+website's style (site.js) draws them; MapLibre enlarges zoom 16 for closer
+views.
+
+Tiles are cached on disk and rendered on first request. After every save,
+the tiles that the changed elements touch (old and new extents, every zoom)
+are deleted, so the map shows an edit as soon as it is saved. A thread renders
+zoom 10 to 13 ahead at startup, because those few tiles hold the whole map.
+"""
+import hashlib, json, math, os, sqlite3, sys, threading, time
+
+import mapbox_vector_tile
+import numpy as np
+import shapely
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
+from shapely.ops import linemerge, polygonize, unary_union
+
+MINZOOM, MAXZOOM = 10, 16
+EXTENT = 4096
+SCHEMA = 3                       # bump when the layers change: the cache starts afresh
+R = 6378137.0
+ORIGIN = math.pi * R
+
+
+# ---------- projection ----------
+
+def merc(coords):
+    """[(lon, lat)] -> Web Mercator metres, as an (n, 2) array."""
+    a = np.asarray(coords, float)
+    x = np.radians(a[:, 0]) * R
+    y = np.log(np.tan(np.pi / 4 + np.radians(a[:, 1]) / 2)) * R
+    return np.column_stack([x, y])
+
+
+def tile_bounds_m(z, x, y):
+    size = 2 * ORIGIN / (1 << z)
+    return (-ORIGIN + x * size, ORIGIN - (y + 1) * size, -ORIGIN + (x + 1) * size, ORIGIN - y * size)
+
+
+def tile_bounds_ll(z, x, y):
+    def lon(xx): return xx / (1 << z) * 360 - 180
+    def lat(yy): return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * yy / (1 << z)))))
+    return lon(x), lat(y + 1), lon(x + 1), lat(y)
+
+
+def tiles_for_box(minlat, maxlat, minlon, maxlon, z):
+    def tx(lon): return int((lon + 180) / 360 * (1 << z))
+    def ty(lat):
+        r = math.radians(lat); return int((1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * (1 << z))
+    for x in range(tx(minlon), tx(maxlon) + 1):
+        for y in range(ty(maxlat), ty(minlat) + 1):
+            yield x, y
+
+
+# ---------- what goes where ----------
+
+LANDUSE = [
+    (('natural', 'wood'), 'wood'), (('landuse', 'forest'), 'wood'), (('natural', 'scrub'), 'scrub'),
+    (('natural', 'wetland'), 'wetland'), (('natural', 'sand'), 'sand'), (('natural', 'beach'), 'sand'),
+    (('natural', 'bare_rock'), 'rock'), (('natural', 'grassland'), 'grass'), (('natural', 'heath'), 'scrub'),
+    (('landuse', 'grass'), 'grass'), (('landuse', 'meadow'), 'grass'), (('landuse', 'village_green'), 'grass'),
+    (('landuse', 'farmland'), 'farmland'), (('landuse', 'orchard'), 'farmland'), (('landuse', 'vineyard'), 'farmland'),
+    (('leisure', 'park'), 'park'), (('leisure', 'garden'), 'park'), (('leisure', 'nature_reserve'), 'park'),
+    (('leisure', 'golf_course'), 'golf'), (('leisure', 'pitch'), 'pitch'), (('leisure', 'stadium'), 'pitch'),
+    (('leisure', 'playground'), 'pitch'), (('leisure', 'sports_centre'), 'pitch'), (('leisure', 'track'), 'pitch'),
+    (('landuse', 'cemetery'), 'cemetery'), (('amenity', 'grave_yard'), 'cemetery'),
+    (('landuse', 'residential'), 'residential'), (('landuse', 'commercial'), 'commercial'),
+    (('landuse', 'retail'), 'commercial'), (('landuse', 'industrial'), 'industrial'), (('landuse', 'railway'), 'industrial'),
+    (('landuse', 'port'), 'industrial'), (('landuse', 'construction'), 'industrial'), (('landuse', 'military'), 'military'),
+    (('aeroway', 'aerodrome'), 'airport'), (('amenity', 'parking'), 'parking'), (('highway', 'pedestrian'), 'pedestrian'),
+    (('place', 'square'), 'pedestrian'), (('amenity', 'school'), 'school'), (('amenity', 'university'), 'school'),
+    (('amenity', 'hospital'), 'hospital'),
+]
+WATER = [('natural', 'water'), ('waterway', 'riverbank'), ('landuse', 'reservoir'), ('landuse', 'basin'),
+         ('leisure', 'swimming_pool'), ('natural', 'bay')]
+ROAD = {'motorway': 'motorway', 'motorway_link': 'motorway', 'trunk': 'trunk', 'trunk_link': 'trunk',
+        'primary': 'primary', 'primary_link': 'primary', 'secondary': 'secondary', 'secondary_link': 'secondary',
+        'tertiary': 'tertiary', 'tertiary_link': 'tertiary', 'residential': 'minor', 'unclassified': 'minor',
+        'living_street': 'minor', 'road': 'minor', 'service': 'service', 'track': 'track', 'pedestrian': 'path',
+        'footway': 'path', 'path': 'path', 'cycleway': 'path', 'bridleway': 'path', 'steps': 'path', 'busway': 'minor'}
+ROAD_MINZOOM = {'motorway': 10, 'trunk': 10, 'primary': 11, 'secondary': 11, 'tertiary': 12, 'minor': 13,
+                'service': 14, 'track': 14, 'path': 14}
+RAIL = {'rail': 'rail', 'light_rail': 'transit', 'subway': 'transit', 'tram': 'transit', 'narrow_gauge': 'rail',
+        'monorail': 'transit', 'funicular': 'transit'}
+POI_KEYS = ('amenity', 'shop', 'tourism', 'leisure', 'historic', 'man_made', 'office', 'craft', 'sport', 'aeroway',
+            'railway', 'public_transport', 'emergency', 'healthcare', 'natural')
+PLACE_RANK = {'city': 1, 'town': 2, 'suburb': 3, 'village': 4, 'quarter': 4, 'neighbourhood': 5, 'hamlet': 5,
+              'island': 3, 'islet': 5, 'locality': 6, 'square': 6, 'county': 0, 'state': 0, 'region': 0}
+PLACE_MINZOOM = {0: 10, 1: 10, 2: 11, 3: 12, 4: 13, 5: 14, 6: 15}
+NOT_AREA = {'coastline', 'tree_row', 'cliff', 'ridge', 'arete'}
+
+
+def is_area(tags, closed):
+    if not closed: return False
+    if tags.get('area') == 'no': return False
+    if tags.get('area') == 'yes': return True
+    if 'highway' in tags or 'railway' in tags or 'barrier' in tags or 'waterway' in tags and tags.get('waterway') != 'riverbank':
+        return False
+    if tags.get('natural') in NOT_AREA: return False
+    return True
+
+
+def landuse_class(tags):
+    for (k, v), c in LANDUSE:
+        if tags.get(k) == v: return c
+    return None
+
+
+def is_water(tags):
+    return any(tags.get(k) == v for k, v in WATER)
+
+
+def name_props(tags, out):
+    if tags.get('name'): out['name'] = tags['name']
+    return out
+
+
+# ---------- the renderer ----------
+
+class Tiles:
+    def __init__(self, db_path, cache_dir):
+        self.db_path = db_path
+        self.cache = cache_dir
+        os.makedirs(cache_dir, exist_ok=True)
+        stamp = os.path.join(cache_dir, 'schema')
+        if not os.path.exists(stamp) or open(stamp).read().strip() != str(SCHEMA):
+            import shutil
+            for d in os.listdir(cache_dir):
+                if d.isdigit(): shutil.rmtree(os.path.join(cache_dir, d), ignore_errors=True)
+            open(stamp, 'w').write(str(SCHEMA))
+        self.local = threading.local()
+        self.land_lock = threading.Lock()
+        self.land = None; self.land_sig = None; self.land_checked = 0; self.land_tree = None
+        self.land_simple = {}
+
+    def db(self):
+        c = getattr(self.local, 'db', None)
+        if c is None:
+            c = sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, check_same_thread=False)
+            c.execute('PRAGMA query_only = 1')
+            self.local.db = c
+        return c
+
+    # -- cache --
+
+    def path(self, z, x, y): return os.path.join(self.cache, str(z), str(x), f'{y}.pbf')
+
+    def get(self, z, x, y):
+        if not (MINZOOM <= z <= MAXZOOM): return None
+        p = self.path(z, x, y)
+        try:
+            with open(p, 'rb') as f: return f.read()
+        except FileNotFoundError:
+            pass
+        data = self.render(z, x, y)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = f'{p}.{threading.get_ident()}.tmp'
+        with open(tmp, 'wb') as f: f.write(data)
+        os.replace(tmp, p)
+        return data
+
+    def invalidate(self, boxes):
+        """Deletes the cached tiles that these (minlat, maxlat, minlon, maxlon) boxes touch."""
+        n = 0
+        for b in boxes:
+            pad = 30 / 111320                         # wide lines and labels reach past an element
+            minlat, maxlat, minlon, maxlon = b[0] - pad, b[1] + pad, b[2] - pad, b[3] + pad
+            for z in range(MINZOOM, MAXZOOM + 1):
+                for x, y in tiles_for_box(minlat, maxlat, minlon, maxlon, z):
+                    try: os.remove(self.path(z, x, y)); n += 1
+                    except FileNotFoundError: pass
+        return n
+
+    def prewarm(self, upto=13):
+        """Renders the low zooms of the whole map ahead (they are few and slow)."""
+        try:
+            r = self.db().execute('SELECT MIN(minlat), MAX(maxlat), MIN(minlon), MAX(maxlon) FROM way_box').fetchone()
+            if not r or r[0] is None: return
+            for z in range(MINZOOM, upto + 1):
+                for x, y in tiles_for_box(*r, z):
+                    if not os.path.exists(self.path(z, x, y)): self.get(z, x, y)
+            print(f'map tiles up to zoom {upto} ready', flush=True)
+        except Exception as e:
+            print(f'prewarm stopped: {e}', file=sys.stderr, flush=True)
+
+    # -- land from the coastline --
+
+    def land_polygons(self):
+        """Land as polygons in mercator metres, rebuilt when a coastline way changes."""
+        with self.land_lock:
+            if self.land is not None and time.time() - self.land_checked < 10: return self.land, self.land_tree
+            db = self.db()
+            rows = db.execute("""SELECT id, version FROM ways WHERE visible = 1 AND tags LIKE '%"natural": "coastline"%' ORDER BY id""").fetchall()
+            sig = hashlib.sha1(json.dumps(rows).encode()).hexdigest()
+            self.land_checked = time.time()
+            if sig == self.land_sig: return self.land, self.land_tree
+            ids = [r[0] for r in rows]
+            nds, loc = {}, {}
+            for i in range(0, len(ids), 900):
+                ch = ids[i:i + 900]
+                for w, n, lon, lat in db.execute(f'SELECT wn.way_id, wn.node_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id IN ({",".join("?" * len(ch))}) ORDER BY wn.way_id, wn.seq', ch):
+                    nds.setdefault(w, []).append(n); loc[n] = (lon, lat)
+            # join the ways end to end into rings
+            by_start = {}
+            for w, seq in nds.items():
+                if len(seq) >= 2: by_start.setdefault(seq[0], []).append(seq)
+            rings, used = [], set()
+            for w, seq in nds.items():
+                if id(seq) in used or len(seq) < 2: continue
+                ring = list(seq); used.add(id(seq))
+                while ring[-1] != ring[0]:
+                    nxt = next((s for s in by_start.get(ring[-1], []) if id(s) not in used), None)
+                    if nxt is None: break
+                    ring += nxt[1:]; used.add(id(nxt))
+                if ring[-1] == ring[0] and len(ring) >= 4: rings.append(ring)
+            outer, inner = [], []
+            for ring in rings:
+                ll = [loc[n] for n in ring]
+                s = sum(ll[k][0] * ll[k + 1][1] - ll[k + 1][0] * ll[k][1] for k in range(len(ll) - 1))
+                p = Polygon(merc(ll)).buffer(0)
+                if p.is_empty: continue
+                (outer if s > 0 else inner).append(p)         # land on the left: islands run counter-clockwise
+            land = unary_union(outer)
+            if inner: land = land.difference(unary_union(inner))
+            parts = [g for g in getattr(land, 'geoms', [land]) if not g.is_empty]
+            self.land, self.land_tree, self.land_sig, self.land_simple = parts, shapely.STRtree(parts), sig, {}
+            return self.land, self.land_tree
+
+    def land_in(self, z, bounds, clip, tol):
+        parts, tree = self.land_polygons()
+        if not parts: return []
+        if z <= 13:
+            if z not in self.land_simple:
+                simple = [p.simplify(tol) for p in parts]
+                self.land_simple[z] = (simple, shapely.STRtree(simple))
+            parts, tree = self.land_simple[z]
+        out = []
+        for i in tree.query(clip):
+            g = shapely.clip_by_rect(parts[i], *clip.bounds)
+            if not g.is_empty: out.append(g)
+        return out
+
+    # -- one tile --
+
+    def render(self, z, x, y):
+        db = self.db()
+        minlon, minlat, maxlon, maxlat = tile_bounds_ll(z, x, y)
+        bm = tile_bounds_m(z, x, y)
+        size = bm[2] - bm[0]
+        buf = size * 64 / EXTENT
+        clip = box(bm[0] - buf, bm[1] - buf, bm[2] + buf, bm[3] + buf)
+        tol = size / 512 * 0.5                        # half a screen pixel of a 512 px tile
+        min_area = (size / 512 * 2) ** 2              # areas under 2 x 2 screen pixels are left out
+        padlon, padlat = (maxlon - minlon) * 64 / EXTENT, (maxlat - minlat) * 64 / EXTENT
+        q = (minlat - padlat, maxlat + padlat, minlon - padlon, maxlon + padlon)
+        layers = {k: [] for k in ('land', 'landuse', 'water', 'waterway', 'building', 'road', 'rail', 'aeroway', 'boundary', 'place', 'poi')}
+
+        def add(layer, geom, props):
+            if geom is None or geom.is_empty: return
+            geom = shapely.clip_by_rect(geom, *clip.bounds)
+            if geom.is_empty: return
+            if z < MAXZOOM: geom = geom.simplify(tol, preserve_topology=geom.geom_type.endswith('Polygon'))
+            if geom.is_empty: return
+            layers[layer].append({'geometry': geom, 'properties': props})
+
+        for g in self.land_in(z, bm, clip, tol):
+            layers['land'].append({'geometry': g, 'properties': {}})
+
+        # ways that reach into the tile
+        way_ids = [r[0] for r in db.execute('SELECT id FROM way_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
+                                            (q[1], q[0], q[3], q[2]))]
+        tags, coords = {}, {}
+        for i in range(0, len(way_ids), 900):
+            ch = way_ids[i:i + 900]
+            for w, t in db.execute(f'SELECT id, tags FROM ways WHERE visible = 1 AND tags IS NOT NULL AND id IN ({",".join("?" * len(ch))})', ch):
+                tags[w] = json.loads(t)
+        keep = [w for w, t in tags.items() if self.wanted_way(t, z)]
+        for i in range(0, len(keep), 900):
+            ch = keep[i:i + 900]
+            for w, lon, lat in db.execute(f'SELECT wn.way_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id IN ({",".join("?" * len(ch))}) ORDER BY wn.way_id, wn.seq', ch):
+                coords.setdefault(w, []).append((lon, lat))
+        for w in keep:
+            c = coords.get(w)
+            if not c or len(c) < 2: continue
+            t = tags[w]
+            closed = len(c) >= 4 and c[0] == c[-1]
+            pts = merc(c)
+            if is_area(t, closed):
+                poly = Polygon(pts)
+                if not poly.is_valid: poly = poly.buffer(0)
+                self.area(t, poly, z, add, min_area)
+            else:
+                self.line(t, LineString(pts), z, add)
+
+        # multipolygons and boundaries
+        rel_ids = [r[0] for r in db.execute('SELECT id FROM relation_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
+                                            (q[1], q[0], q[3], q[2]))]
+        for r_id in rel_ids:
+            row = db.execute('SELECT tags FROM relations WHERE id = ? AND visible = 1', (r_id,)).fetchone()
+            if not row or not row[0]: continue
+            t = json.loads(row[0])
+            if t.get('type') == 'multipolygon':
+                poly = self.multipolygon(db, r_id)
+                if poly is not None: self.area(t, poly, z, add, min_area)
+            elif t.get('type') == 'boundary' and z >= 10:
+                for m_ in db.execute("SELECT ref FROM relation_members WHERE relation_id = ? AND type = 'way'", (r_id,)).fetchall():
+                    c = db.execute('SELECT n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id = ? ORDER BY wn.seq', m_).fetchall()
+                    if len(c) >= 2:
+                        add('boundary', LineString(merc(c)), {'admin_level': int(t.get('admin_level', 8)) if str(t.get('admin_level', '8')).isdigit() else 8})
+
+        # points
+        for n_id, lon, lat, t in db.execute('''SELECT n.id, n.lon, n.lat, n.tags FROM node_box b JOIN nodes n ON n.id = b.id
+                                                WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ?
+                                                AND n.visible = 1 AND n.tags IS NOT NULL''', (minlat, maxlat, minlon, maxlon)):
+            t = json.loads(t)
+            p = Point(merc([(lon, lat)])[0])
+            self.point(t, p, z, layers)
+
+        payload = [{'name': k, 'features': v} for k, v in layers.items() if v]
+        return mapbox_vector_tile.encode(payload, default_options={
+            'quantize_bounds': bm, 'extents': EXTENT, 'y_coord_down': False,
+            'on_invalid_geometry': mapbox_vector_tile.encoder.on_invalid_geometry_make_valid})
+
+    def wanted_way(self, t, z):
+        if 'building' in t or 'building:part' in t: return z >= 14
+        hw = t.get('highway')
+        if hw in ROAD: return z >= ROAD_MINZOOM[ROAD[hw]]
+        if t.get('railway') in RAIL: return z >= (11 if RAIL[t['railway']] == 'rail' else 13)
+        if 'aeroway' in t: return z >= 12
+        if t.get('waterway'): return z >= (10 if t['waterway'] in ('river', 'canal', 'riverbank') else 13)
+        return bool(landuse_class(t) or is_water(t) or t.get('place') or t.get('boundary'))
+
+    def area(self, t, poly, z, add, min_area):
+        if poly.is_empty or poly.area < min_area: return
+        if 'building' in t and t.get('building') != 'no' or 'building:part' in t:
+            if z < 14: return
+            props = {}
+            for k in ('height', 'building:levels'):
+                if k in t:
+                    try: props['height' if k == 'height' else 'levels'] = float(str(t[k]).split()[0])
+                    except ValueError: pass
+            add('building', poly, name_props(t, props))
+            return
+        if is_water(t):
+            add('water', poly, name_props(t, {'class': 'pool' if t.get('leisure') == 'swimming_pool' else 'lake'}))
+        else:
+            c = landuse_class(t)
+            if c: add('landuse', poly, {'class': c})
+        if t.get('place') in PLACE_RANK and t.get('name') and z >= PLACE_MINZOOM[PLACE_RANK[t['place']]]:
+            add('place', poly.representative_point(), {'class': t['place'], 'name': t['name'], 'rank': PLACE_RANK[t['place']]})
+        elif t.get('name') and z >= 15 and (is_water(t) or landuse_class(t) in ('park', 'wood', 'golf', 'cemetery', 'airport')):
+            add('poi', poly.representative_point(), {'class': landuse_class(t) or 'water', 'name': t['name'], 'area': 1})
+
+    def line(self, t, ln, z, add):
+        hw = t.get('highway')
+        if hw in ROAD:
+            props = {'class': ROAD[hw]}
+            if hw.endswith('_link'): props['ramp'] = 1
+            if t.get('bridge') and t['bridge'] != 'no': props['brunnel'] = 'bridge'
+            elif t.get('tunnel') and t['tunnel'] != 'no': props['brunnel'] = 'tunnel'
+            if t.get('oneway') in ('yes', '1', '-1'): props['oneway'] = 1
+            if t.get('ref'): props['ref'] = t['ref']
+            try: props['layer'] = int(t.get('layer', 0))
+            except ValueError: pass
+            add('road', ln, name_props(t, props))
+        elif t.get('railway') in RAIL:
+            props = {'class': RAIL[t['railway']]}
+            if t.get('bridge') and t['bridge'] != 'no': props['brunnel'] = 'bridge'
+            elif t.get('tunnel') and t['tunnel'] != 'no': props['brunnel'] = 'tunnel'
+            add('rail', ln, name_props(t, props))
+        elif t.get('aeroway') in ('runway', 'taxiway'):
+            add('aeroway', ln, {'class': t['aeroway']})
+        elif t.get('waterway'):
+            add('waterway', ln, name_props(t, {'class': t['waterway']}))
+        elif t.get('boundary') == 'administrative':
+            add('boundary', ln, {'admin_level': int(t['admin_level']) if str(t.get('admin_level', '')).isdigit() else 8})
+
+    def point(self, t, p, z, layers):
+        if t.get('place') in PLACE_RANK and t.get('name'):
+            rank = PLACE_RANK[t['place']]
+            if z >= PLACE_MINZOOM[rank]:
+                layers['place'].append({'geometry': p, 'properties': {'class': t['place'], 'name': t['name'], 'rank': rank}})
+            return
+        if z < 15: return
+        cls = next((t[k] for k in POI_KEYS if k in t), None)
+        if cls or t.get('name'):
+            layers['poi'].append({'geometry': p, 'properties': name_props(t, {'class': cls or 'other'})})
+
+    def multipolygon(self, db, r_id):
+        outer, inner = [], []
+        for ref, role in db.execute("SELECT ref, role FROM relation_members WHERE relation_id = ? AND type = 'way' ORDER BY seq", (r_id,)).fetchall():
+            c = db.execute('SELECT n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id = ? ORDER BY wn.seq', (ref,)).fetchall()
+            if len(c) >= 2: (inner if role == 'inner' else outer).append(LineString(merc(c)))
+        if not outer: return None
+        outs = list(polygonize(linemerge(outer)))
+        if not outs: return None
+        g = unary_union(outs)
+        if inner:
+            ins = list(polygonize(linemerge(inner)))
+            if ins: g = g.difference(unary_union(ins))
+        return g

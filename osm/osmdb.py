@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS relation_members (relation_id INTEGER NOT NULL, seq I
     type TEXT NOT NULL, ref INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '', PRIMARY KEY (relation_id, seq)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS relation_members_ref ON relation_members(type, ref);
 CREATE TABLE IF NOT EXISTS changesets (id INTEGER PRIMARY KEY, tags TEXT, created TEXT NOT NULL, closed TEXT);
+-- extents of visible ways and relations, so a map tile finds every area that
+-- covers it, also when none of its nodes lie inside
+CREATE VIRTUAL TABLE IF NOT EXISTS way_box USING rtree(id, minlat, maxlat, minlon, maxlon);
+CREATE VIRTUAL TABLE IF NOT EXISTS relation_box USING rtree(id, minlat, maxlat, minlon, maxlon);
 
 CREATE TABLE IF NOT EXISTS node_history (id INTEGER NOT NULL, version INTEGER NOT NULL, lat REAL, lon REAL,
     visible INTEGER NOT NULL, tags TEXT, changeset INTEGER NOT NULL, timestamp TEXT NOT NULL,
@@ -95,9 +99,49 @@ def migrate(db):
     for col, decl in CHANGESET_COLUMNS:
         if col not in have: db.execute(f'ALTER TABLE changesets ADD COLUMN {col} {decl}')
     db.executescript(INDEXES)
+    if not db.execute('SELECT 1 FROM way_box LIMIT 1').fetchone() and db.execute('SELECT 1 FROM ways LIMIT 1').fetchone():
+        db.execute('BEGIN')
+        db.execute('''INSERT INTO way_box SELECT wn.way_id, MIN(n.lat), MAX(n.lat), MIN(n.lon), MAX(n.lon)
+                      FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id JOIN ways w ON w.id = wn.way_id
+                      WHERE w.visible = 1 GROUP BY wn.way_id''')
+        for (r,) in db.execute('SELECT id FROM relations WHERE visible = 1').fetchall():
+            relation_box(db, r)
+        db.execute('COMMIT')
     if not db.execute('SELECT 1 FROM users WHERE id = 1').fetchone():
         db.execute("INSERT INTO users (id, display_name, created, role, description) VALUES (1, ?, ?, 'system', ?)",
                    (SYSTEM_USER, now(), 'The map as vectorised from the GTADB map tiles (CC BY 4.0).'))
+
+
+def way_box(db, i):
+    """Recomputes a way's extent; returns (old, new) boxes as (minlat, maxlat, minlon, maxlon) or None."""
+    old = db.execute('SELECT minlat, maxlat, minlon, maxlon FROM way_box WHERE id = ?', (i,)).fetchone()
+    db.execute('DELETE FROM way_box WHERE id = ?', (i,))
+    new = None
+    if db.execute('SELECT visible FROM ways WHERE id = ?', (i,)).fetchone() == (1,):
+        new = db.execute('''SELECT MIN(n.lat), MAX(n.lat), MIN(n.lon), MAX(n.lon) FROM way_nodes wn
+                            JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id = ?''', (i,)).fetchone()
+        if new and new[0] is not None: db.execute('INSERT INTO way_box VALUES (?,?,?,?,?)', (i, *new))
+        else: new = None
+    return old, new
+
+
+def relation_box(db, i):
+    """Recomputes a relation's extent from its members (nodes, ways, and the
+    extents of member relations); returns (old, new)."""
+    old = db.execute('SELECT minlat, maxlat, minlon, maxlon FROM relation_box WHERE id = ?', (i,)).fetchone()
+    db.execute('DELETE FROM relation_box WHERE id = ?', (i,))
+    new = None
+    if db.execute('SELECT visible FROM relations WHERE id = ?', (i,)).fetchone() == (1,):
+        boxes = db.execute('''SELECT b.minlat, b.maxlat, b.minlon, b.maxlon FROM relation_members m JOIN way_box b ON b.id = m.ref
+                              WHERE m.relation_id = ? AND m.type = 'way'
+                              UNION ALL SELECT n.lat, n.lat, n.lon, n.lon FROM relation_members m JOIN nodes n ON n.id = m.ref
+                              WHERE m.relation_id = ? AND m.type = 'node' AND n.visible = 1
+                              UNION ALL SELECT b.minlat, b.maxlat, b.minlon, b.maxlon FROM relation_members m JOIN relation_box b ON b.id = m.ref
+                              WHERE m.relation_id = ? AND m.type = 'relation' AND m.ref != ?''', (i, i, i, i)).fetchall()
+        if boxes:
+            new = (min(b[0] for b in boxes), max(b[1] for b in boxes), min(b[2] for b in boxes), max(b[3] for b in boxes))
+            db.execute('INSERT INTO relation_box VALUES (?,?,?,?,?)', (i, *new))
+    return old, new
 
 
 def tags_of(text):

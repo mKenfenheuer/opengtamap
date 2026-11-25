@@ -58,6 +58,8 @@ tiles in `source/gtadb` (`git sparse-checkout` of the GTADB repository, level
 python tools/gtadb_tiles.py                 # background tiles -> build/gtadb-tiles
 python tools/build_world.py --workers 6     # vectorise every 512 m square, about an hour
 python tools/merge_world.py --db new.db     # squares -> OSM database
+python tools/coastline.py                   # coastline ways -> build/coastline.osc
+python osm/admin.py --db new.db apply build/coastline.osc --user "OpenGTAMap import" --comment "Coastline"
 ```
 
 Never replace the production database with a fresh build: it holds everyone's
@@ -71,8 +73,9 @@ edits and history.
   like OpenStreetMap. Attribution: "© OpenGTAMap contributors".
 - Background tiles and the original vectorisation source: GTA VI Map Tiles
   (CC BY 4.0) — https://map.gtadb.org.
-- iD (ISC), Leaflet (BSD 2-Clause), polygon-clipping and aes-js (MIT) are
-  fetched at build time and keep their own licences.
+- iD (ISC), MapLibre GL JS (BSD 3-Clause), Leaflet (BSD 2-Clause),
+  polygon-clipping and aes-js (MIT) are fetched at build time and keep their
+  own licences.
 
 Grand Theft Auto and Leonida are trademarks of Take-Two Interactive and
 Rockstar Games. OpenGTAMap is a fan project and not affiliated with them.
