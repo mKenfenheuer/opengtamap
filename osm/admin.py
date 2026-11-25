@@ -5,7 +5,7 @@
     python3 osm/admin.py role NAME admin|moderator|user
     python3 osm/admin.py suspend NAME | unsuspend NAME
     python3 osm/admin.py reassign FROM_NAME TO_NAME  # move every changeset of one account to another
-    python3 osm/admin.py apply FILE.osc --user NAME --comment TEXT
+    python3 osm/admin.py apply FILE.osc[.gz] --user NAME --comment TEXT [--unless KEY=VALUE]
                                                      # an osmChange file as one changeset of that account
     python3 osm/admin.py rename OLD_NAME NEW_NAME
     python3 osm/admin.py reset-link NAME [--base https://opengtamap.org]
@@ -28,6 +28,7 @@ def main():
     ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link', 'apply'])
     ap.add_argument('--user')
     ap.add_argument('--comment', default='')
+    ap.add_argument('--unless', metavar='KEY=VALUE', help='apply: do nothing if a visible way with this tag exists already')
     ap.add_argument('--base', default='https://opengtamap.org')
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
@@ -58,7 +59,15 @@ def main():
     elif a.command == 'apply':
         if not a.user: sys.exit('--user is required')
         u = need(a.user)
-        text = open(a.args[0], encoding='utf-8').read()
+        if a.unless:
+            k, v = a.unless.split('=', 1)
+            if db.execute('SELECT 1 FROM ways WHERE visible = 1 AND tags LIKE ? LIMIT 1', (f'%{json.dumps(k)}: {json.dumps(v)}%',)).fetchone():
+                print(f'nothing to do: there are ways tagged {a.unless} already'); return
+        path = a.args[0]
+        if path.endswith('.gz'):
+            import gzip; text = gzip.open(path, 'rt', encoding='utf-8').read()
+        else:
+            text = open(path, encoding='utf-8').read()
         api.DB = db
         db.execute('BEGIN IMMEDIATE')
         try:
