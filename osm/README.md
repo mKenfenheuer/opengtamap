@@ -72,8 +72,8 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
 (land on their left, as in OSM); everything else from the tags.
 
 - Tiles are cached on disk (`vt-cache/` next to the database, or
-  `OGM_VT_CACHE`) and rendered on first request; zoom 10 to 13 are rendered
-  ahead at startup.
+  `OGM_VT_CACHE`); at startup a background thread renders every tile not
+  cached yet (about 1,300 for the whole map), the rest on first request.
 - After every save the tiles the changed elements touch are deleted, so an
   edit shows on the map at once (browsers keep a tile for a minute).
 - "Official map" switches to the GTADB tiles for comparison; iD keeps them

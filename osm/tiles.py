@@ -9,8 +9,9 @@ views.
 
 Tiles are cached on disk and rendered on first request. After every save,
 the tiles that the changed elements touch (old and new extents, every zoom)
-are deleted, so the map shows an edit as soon as it is saved. A thread renders
-zoom 10 to 13 ahead at startup, because those few tiles hold the whole map.
+are deleted, so the map shows an edit as soon as it is saved. At startup a
+thread renders every tile of the map that is not cached yet, so nobody waits
+for a cold cache after a deploy or an import.
 """
 import hashlib, json, math, os, sqlite3, sys, threading, time
 
@@ -176,15 +177,15 @@ class Tiles:
                     except FileNotFoundError: pass
         return n
 
-    def prewarm(self, upto=13):
-        """Renders the low zooms of the whole map ahead (they are few and slow)."""
+    def prewarm(self, upto=MAXZOOM):
+        """Renders every tile of the map up to zoom `upto` that is not cached yet."""
         try:
             r = self.db().execute('SELECT MIN(minlat), MAX(maxlat), MIN(minlon), MAX(maxlon) FROM way_box').fetchone()
             if not r or r[0] is None: return
             for z in range(MINZOOM, upto + 1):
                 for x, y in tiles_for_box(*r, z):
                     if not os.path.exists(self.path(z, x, y)): self.get(z, x, y)
-            print(f'map tiles up to zoom {upto} ready', flush=True)
+                print(f'map tiles of zoom {z} ready', flush=True)
         except Exception as e:
             print(f'prewarm stopped: {e}', file=sys.stderr, flush=True)
 

@@ -596,7 +596,9 @@ if __name__ == '__main__':
     DB = osmdb.connect(a.db)
     api.DB = DB
     MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'))
-    threading.Thread(target=MAP.prewarm, daemon=True).start()
+    # render the whole map ahead, so no visitor waits for a cold cache after a
+    # deploy or an import (tiles already cached are skipped)
+    threading.Thread(target=MAP.prewarm, kwargs={'upto': tiles.MAXZOOM}, daemon=True).start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f'{BRAND}: http://{lan_address()}:{a.port}/  (and http://localhost:{a.port}/)', flush=True)
     srv.serve_forever()
