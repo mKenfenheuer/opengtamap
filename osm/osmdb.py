@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT
     created TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, user_id INTEGER NOT NULL, client_id TEXT,
     redirect_uri TEXT, challenge TEXT, method TEXT, scope TEXT, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS access_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, client_id TEXT,
     scope TEXT, created TEXT NOT NULL, session TEXT);
 '''

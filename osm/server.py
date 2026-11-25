@@ -236,6 +236,12 @@ class Handler(BaseHTTPRequestHandler):
             if user: return self.redirect('/')
             tok, cookie = self.form_csrf()
             return self.html(pages.signup_page(tok), cookies=cookie)
+        m = re.fullmatch(r'/reset/([\w-]{20,})', p)
+        if m:
+            with LOCK: who = auth.reset_user(DB, m.group(1))
+            if not who: return self.html(pages.error_page(user, csrf, 404, 'This link has expired or was already used.'), 404)
+            tok, cookie = self.form_csrf()
+            return self.html(pages.reset_page(tok, who), cookies=cookie)
         if p == '/account':
             if not user: return self.redirect('/login?next=/account')
             return self.html(pages.account_page(user, csrf))
@@ -341,6 +347,26 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: sess = auth.new_session(DB, who['id'])
             cookie = self.set_cookie(SESSION_COOKIE, sess, auth.SESSION_DAYS * 86400)
             return self.redirect(safe_next(f.get('next')) or '/', cookies=cookie)
+        m = re.fullmatch(r'/reset/([\w-]{20,})', p)
+        if m:
+            tok = self.cookie(FORM_COOKIE)
+            if not tok or f.get('csrf') != tok:
+                return self.html(pages.error_page(None, '', 400, 'This form has expired. Please go back and try again.'), 400)
+            with LOCK: who = auth.reset_user(DB, m.group(1))
+            if not who: return self.html(pages.error_page(None, '', 404, 'This link has expired or was already used.'), 404)
+            if f.get('password') != f.get('password2'):
+                return self.html(pages.reset_page(tok, who, 'The two passwords differ.'), 400)
+            email = f.get('email', '').strip()
+            with LOCK:
+                if email:
+                    other = auth.user_by(DB, email=email)
+                    if not auth.EMAIL_RE.match(email) or (other and other['id'] != who['id']):
+                        return self.html(pages.reset_page(tok, who, 'That email address cannot be used.'), 400)
+                who, err = auth.use_reset(DB, m.group(1), f.get('password', ''))
+                if err: return self.html(pages.reset_page(tok, auth.reset_user(DB, m.group(1)) or {'display_name': '', 'email': ''}, err), 400)
+                if email: DB.execute('UPDATE users SET email = ? WHERE id = ?', (email, who['id']))
+                sess = auth.new_session(DB, who['id'])
+            return self.redirect('/', cookies=self.set_cookie(SESSION_COOKIE, sess, auth.SESSION_DAYS * 86400))
         # everything else needs a session and its CSRF token
         if not user: return self.redirect('/login')
         if f.get('csrf') != csrf:

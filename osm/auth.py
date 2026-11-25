@@ -123,6 +123,33 @@ def redeem_code(db, code, redirect_uri, verifier):
     return tok
 
 
+def new_reset(db, user_id, hours=24):
+    """A one-time link token to set a password (an account without one, or a
+    reset an administrator hands out: there is no mail server)."""
+    tok = secrets.token_urlsafe(32)
+    db.execute('INSERT INTO password_resets VALUES (?,?,?)', (tok, user_id, time.time() + hours * 3600))
+    return tok
+
+
+def reset_user(db, token):
+    row = db.execute('SELECT user_id, expires FROM password_resets WHERE token = ?', (token,)).fetchone()
+    if not row or row[1] < time.time(): return None
+    u = user_by(db, id=row[0])
+    return u if u and u['status'] == 'active' and u['role'] != 'system' else None
+
+
+def use_reset(db, token, pw):
+    """Sets the password; returns (user, None) or (None, error)."""
+    u = reset_user(db, token)
+    if not u: return None, 'This link has expired or was already used.'
+    if len(pw) < 8: return None, 'Choose a password of at least 8 characters.'
+    db.execute('UPDATE users SET pass_hash = ? WHERE id = ?', (hash_password(pw), u['id']))
+    db.execute('DELETE FROM password_resets WHERE user_id = ?', (u['id'],))
+    db.execute('DELETE FROM sessions WHERE user_id = ?', (u['id'],))
+    db.execute('DELETE FROM access_tokens WHERE user_id = ?', (u['id'],))
+    return user_by(db, id=u['id']), None
+
+
 def token_user(db, token):
     if not token: return None
     row = db.execute('SELECT user_id FROM access_tokens WHERE token = ?', (token,)).fetchone()

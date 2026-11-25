@@ -125,6 +125,20 @@ def signup_page(form_csrf, error='', values=None):
 <p>Already have an account? <a href="/login">Log in</a>.</p>''')
 
 
+def reset_page(form_csrf, who, error=''):
+    err = f'<p class="error">{esc(error)}</p>' if error else ''
+    return form_page('Set your password', f'''{err}
+<p>Account: <b>{esc(who['display_name'])}</b></p>
+<form method="post" class="stack">
+  <input type="hidden" name="csrf" value="{esc(form_csrf)}">
+  <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required autofocus></label>
+  <label>New password again<input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
+  <label>Email<input type="email" name="email" value="{esc(who.get('email') or '')}" autocomplete="email">
+    <small>Optional. Never shown to anyone.</small></label>
+  <button type="submit" class="button primary">Save and log in</button>
+</form>''')
+
+
 def account_page(user, csrf, message='', error=''):
     msg = (f'<p class="ok">{esc(message)}</p>' if message else '') + (f'<p class="error">{esc(error)}</p>' if error else '')
     return form_page('Settings', f'''{msg}
