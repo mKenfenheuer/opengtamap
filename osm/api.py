@@ -367,6 +367,39 @@ def review_count():
     return {'ways': w, 'relations': r, 'total': w + r}
 
 
+REVIEW_KINDS = (('road', 'Roads'), ('building', 'Buildings'), ('water', 'Water'), ('land', 'Land cover'))
+_progress = {'at': 0, 'data': None}
+
+
+def review_kind(t):
+    if t.get('building'): return 'building'
+    if t.get('highway') and t.get('area') != 'yes': return 'road'
+    if t.get('natural') == 'water': return 'water'
+    return 'land'
+
+
+def review_progress():
+    """How much of what the models drew mappers have checked: per kind, how many
+    elements came in with ogm:review (their first version carried it) and how
+    many still carry it. Checked = came in - still unchecked (removed or
+    deleted by a mapper). Counted at most once a minute."""
+    import time
+    if _progress['data'] and time.time() - _progress['at'] < 60: return _progress['data']
+    total = {k: 0 for k, _ in REVIEW_KINDS}; left = dict(total)
+    for table, hist in (('ways', 'way_history'), ('relations', 'relation_history')):
+        for (t,) in DB.execute(f'SELECT tags FROM {table} WHERE visible = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
+            left[review_kind(json.loads(t))] += 1
+        for (t,) in DB.execute(f'SELECT tags FROM {table} WHERE version = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
+            total[review_kind(json.loads(t))] += 1
+        for (t,) in DB.execute(f'SELECT tags FROM {hist} WHERE version = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
+            total[review_kind(json.loads(t))] += 1
+    kinds = [{'kind': k, 'label': label, 'total': total[k], 'left': left[k], 'checked': max(total[k] - left[k], 0)} for k, label in REVIEW_KINDS]
+    T = sum(k['total'] for k in kinds); L = sum(k['left'] for k in kinds)
+    data = {'total': T, 'left': L, 'checked': max(T - L, 0), 'kinds': kinds}
+    _progress.update(at=time.time(), data=data)
+    return data
+
+
 def review_next(lat, lon, exclude=()):
     """The unchecked way or relation whose middle lies nearest to lat/lon,
     leaving out the ids in exclude ('w12', 'r3')."""

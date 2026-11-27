@@ -97,3 +97,15 @@ body.page-edit #id-container { position: absolute; top: 48px; left: 0; right: 0;
 .map-toggle-review { bottom: 76px; }
 .map-toggle-review.on { background: #d81bd0; border-color: #d81bd0; }
 .map { position: relative; }
+
+/* progress of checking what the models drew */
+.progress { margin: 18px 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #fbf7fd; }
+.progress h2 { margin-top: 0; }
+.progress .bar { display: inline-block; height: 8px; background: #eadcf0; border-radius: 4px; overflow: hidden; vertical-align: middle; }
+.progress .bar i { display: block; height: 100%; background: #d81bd0; }
+.progress .bar.big { display: block; height: 12px; margin: 8px 0 12px; }
+.progress .kinds { list-style: none; padding: 0; margin: 0 0 10px; }
+.progress .kinds li { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 14px; }
+.progress .kinds .label { width: 90px; }
+.progress .kinds .bar { flex: 1; }
+.progress .kinds .num { width: 90px; text-align: right; color: #666; font-variant-numeric: tabular-nums; }

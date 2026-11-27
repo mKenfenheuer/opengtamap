@@ -24,6 +24,9 @@ import cv2, numpy as np
 from shapely.geometry import LineString, Polygon, mapping
 from shapely.ops import unary_union
 from skimage import measure
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import smooth_areas as SM
 
 M = 111320.0
 DEPTHS = (0, 2, 5, 10, 20, 50, 100)
@@ -39,7 +42,10 @@ def contours(h, X0, Y1, px, levels):
     for lv in levels:
         for c in measure.find_contours(z4, lv):
             if len(c) < 4: continue
-            ln = LineString([(X0 + (cc + 0.5) * q, Y1 - (rr + 0.5) * q) for rr, cc in c]).simplify(1.5)
+            xy = np.array([(X0 + (cc + 0.5) * q, Y1 - (rr + 0.5) * q) for rr, cc in c])
+            closed = np.allclose(xy[0], xy[-1])
+            sm = SM.smooth(xy[:-1] if closed else xy, closed, 8.0, step=2.0, tol=0.5)   # no corners at close zoom
+            ln = LineString(sm if sm is not None and len(sm) >= 2 else xy)
             if ln.length >= 40: out.append((lv, ln))
     return out
 
@@ -63,7 +69,12 @@ def bands(h, X0, Y1, px):
                 if cv2.contourArea(cs[j]) >= 4 and len(cs[j]) >= 3: holes.append(w(cs[j]))
                 j = hier[j][0]
             if len(c) < 3: continue
-            p = Polygon(w(c), holes).buffer(0).simplify(3.0)
+            # the outlines follow 8 m pixels: smooth them (Gaussian of 12 m) so the bands show no steps
+            ring = lambda pts: (lambda r: r if r is not None and len(r) >= 4 else None)(
+                SM.smooth(np.array(pts, float), True, 12.0, step=2.0, tol=1.0) if len(pts) >= 4 else None)
+            outer = ring(w(c))
+            if outer is None: continue
+            p = Polygon(outer, [r for r in (ring(hh) for hh in holes) if r is not None]).buffer(0)
             if not p.is_empty: out.append((d, p))
     return out
 

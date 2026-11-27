@@ -211,6 +211,8 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith('/api/'): return self.api_get(p, q)
             if p == '/review/count':
                 with LOCK: return self.send(200, api.review_count())
+            if p == '/review/progress':
+                with LOCK: return self.send(200, api.review_progress())
             if p == '/review/next':
                 try: lat, lon = float(q['lat'][0]), float(q['lon'][0])
                 except (KeyError, ValueError): return self.send(400, 'lat and lon are required', 'text/plain')
@@ -258,7 +260,8 @@ class Handler(BaseHTTPRequestHandler):
         if p in ('/', '/index.html'):
             with LOCK:
                 recent = [api.changeset_json(r) for r in api.rows('SELECT * FROM changesets ORDER BY id DESC LIMIT 15')]
-            return self.html(pages.home(user, csrf, recent))
+                progress = api.review_progress()
+            return self.html(pages.home(user, csrf, recent, progress))
         if p == '/edit':
             if not user: return self.redirect('/login?next=' + urllib.parse.quote('/edit'))
             with LOCK: tok = auth.session_token(DB, stok, user['id'])

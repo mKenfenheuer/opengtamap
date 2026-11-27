@@ -61,7 +61,25 @@ def layout(title, body, user=None, csrf='', head='', page_class=''):
 LEAFLET_HEAD = '<link rel="stylesheet" href="/maplibre/maplibre-gl.css"><script src="/maplibre/maplibre-gl.js"></script><script src="/site.js"></script>'
 
 
-def home(user, csrf, recent):
+def progress_card(pr):
+    """What is left to check of the map the models drew, per kind."""
+    if not pr or not pr['total']: return ''
+    pct = lambda c, t: 100.0 * c / t if t else 100.0
+    rows = ''.join(
+        f'<li><span class="label">{esc(k["label"])}</span><span class="bar"><i style="width:{pct(k["checked"], k["total"]):.1f}%"></i></span>'
+        f'<span class="num">{k["left"]:,} left</span></li>' for k in pr['kinds'] if k['total'])
+    return f'''<section class="progress">
+    <h2>Checking the map</h2>
+    <p>The models drew {pr["total"]:,} roads, buildings and areas. Mappers have checked
+    <b>{pr["checked"]:,}</b> ({pct(pr["checked"], pr["total"]):.1f}%); {pr["left"]:,} are left.</p>
+    <div class="bar big"><i style="width:{pct(pr["checked"], pr["total"]):.1f}%"></i></div>
+    <ul class="kinds">{rows}</ul>
+    <p class="muted">Switch on <i>Unchecked</i> on the map to see them. In the editor, <i>Next unchecked</i>
+    (Shift+J) goes to the nearest one; fix it if needed, then <i>Checked</i> (Shift+K) and save.</p>
+  </section>'''
+
+
+def home(user, csrf, recent, progress=None):
     items = ''.join(changeset_item(c) for c in recent) or '<p class="muted">No edits yet.</p>'
     body = f'''
 <main class="home">
@@ -72,6 +90,7 @@ def home(user, csrf, recent):
     <p>A free, editable map of Leonida, made by its players. Everyone can add roads, buildings,
     places and points of interest; every change is kept, with its author.</p>
     <p>{'<a class="button primary" href="/edit">Start editing</a>' if user else '<a class="button primary" href="/signup">Sign up to edit</a> <a class="button" href="/login">Log in</a>'}</p>
+    {progress_card(progress)}
     <h2>Recent changes</h2>
     <ul class="changesets">{items}</ul>
     <p><a href="/history">All changes</a></p>
