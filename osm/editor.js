@@ -1,5 +1,7 @@
 // Starts iD against this server's OSM API, with the GTADB map as background,
-// and adds one tool iD lacks: the union of touching areas.
+// and adds two things iD lacks: the union of touching areas, and the review
+// of what the OpenGTAMap models drew (tagged ogm:review=model until a mapper
+// has checked it): a highlight, "Next unchecked" and "Checked".
 (function () {
   'use strict';
   var origin = window.location.origin;
@@ -112,13 +114,102 @@
     return s / 2;
   }
 
+  // ---------- Review of the models' data ----------
+  var REVIEW = 'ogm:review';
+  var reviewBtn = document.getElementById('lm-review');
+  var nextBtn = document.getElementById('lm-next');
+  var checkedBtn = document.getElementById('lm-checked');
+  var checkedHere = [];                     // ids marked checked in this browser, not necessarily saved yet
+
+  var highlight = true;
+  try { highlight = localStorage.getItem('ogm-review-highlight') !== '0'; } catch (e) { /* private mode */ }
+  function markDrawn() {
+    document.querySelectorAll('.layer-osm path.shadow').forEach(function (el) {
+      var d = el.__data__;
+      var on = !!(d && d.tags && d.tags[REVIEW]);
+      if (!on && d && d.type === 'way' && el.tagName === 'path') {
+        // an untagged ring of an unchecked multipolygon
+        var g = context.graph();
+        on = g.hasEntity(d.id) && !Object.keys(d.tags).length &&
+          g.parentRelations(d).some(function (r) { return r.tags[REVIEW]; });
+      }
+      el.classList.toggle('ogm-review', on);
+    });
+  }
+  function setHighlight(on) {
+    highlight = on;
+    document.body.classList.toggle('ogm-review-on', on);
+    reviewBtn.classList.toggle('on', on);
+    try { localStorage.setItem('ogm-review-highlight', on ? '1' : '0'); } catch (e) { /* private mode */ }
+    if (on) markDrawn();
+  }
+  context.map().on('drawn.ogmreview', function () { if (highlight) markDrawn(); });
+  reviewBtn.addEventListener('click', function () { setHighlight(!highlight); });
+
+  // the selected elements that still carry the tag, and their unchecked multipolygons
+  function reviewTargets() {
+    var graph = context.graph(), out = [];
+    context.selectedIDs().forEach(function (id) {
+      var e = graph.hasEntity(id);
+      if (!e) return;
+      if (e.tags[REVIEW] && out.indexOf(e.id) === -1) out.push(e.id);
+      graph.parentRelations(e).forEach(function (r) {
+        if (r.tags[REVIEW] && out.indexOf(r.id) === -1) out.push(r.id);
+      });
+    });
+    return out;
+  }
+  function updateChecked() {
+    checkedBtn.disabled = !(context.mode() && context.mode().id === 'select' && reviewTargets().length);
+  }
+  context.on('enter.lmreview', updateChecked);
+  context.history().on('change.lmreview', function () { updateChecked(); if (highlight) markDrawn(); });
+
+  function markChecked() {
+    var ids = reviewTargets();
+    if (!ids.length) { say('Nothing selected that still needs checking.'); return; }
+    context.perform(function (g) {
+      ids.forEach(function (id) {
+        var e = g.entity(id), t = Object.assign({}, e.tags);
+        delete t[REVIEW];
+        g = g.replace(e.update({ tags: t }));
+      });
+      return g;
+    }, ids.length === 1 ? 'Marked a feature as checked.' : 'Marked ' + ids.length + ' features as checked.');
+    ids.forEach(function (id) { if (checkedHere.indexOf(id) === -1) checkedHere.push(id); });
+    say((ids.length === 1 ? 'Checked.' : ids.length + ' features checked.') + ' Save to keep it.');
+    updateChecked();
+  }
+
+  function nextUnchecked() {
+    var c = context.map().center();            // [lon, lat]
+    var skip = checkedHere.concat(context.selectedIDs().filter(function (id) { return id[0] === 'w' || id[0] === 'r'; }));
+    // what is checked here but not saved yet still carries the tag on the server
+    var url = '/review/next?lat=' + c[1].toFixed(7) + '&lon=' + c[0].toFixed(7) + '&exclude=' + encodeURIComponent(skip.slice(-1500).join(','));
+    nextBtn.disabled = true;
+    fetch(url).then(function (r) { return r.json(); }).then(function (res) {
+      nextBtn.disabled = false;
+      if (!res.next) { say('Nothing left to check. Thank you.'); return; }
+      nextBtn.textContent = 'Next unchecked (' + res.total.toLocaleString('en') + ')';
+      if (!highlight) setHighlight(true);
+      context.zoomToEntity(res.next.type[0] + res.next.id);
+    }).catch(function (e) { nextBtn.disabled = false; say('Could not ask the server: ' + e.message); });
+  }
+
+  checkedBtn.addEventListener('click', markChecked);
+  nextBtn.addEventListener('click', nextUnchecked);
+  setHighlight(highlight);
+  updateChecked();
+
   button.addEventListener('click', unionAreas);
   document.addEventListener('keydown', function (e) {
     var t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'U' || e.key === 'u')) {
-      e.preventDefault(); unionAreas();
-    }
+    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    var k = (e.key || '').toUpperCase();
+    if (k === 'U') { e.preventDefault(); unionAreas(); }
+    else if (k === 'K') { e.preventDefault(); markChecked(); }
+    else if (k === 'J') { e.preventDefault(); nextUnchecked(); }
   });
   updateButton();
 })();

@@ -1,6 +1,8 @@
 // The map on the website pages, drawn with MapLibre from OpenGTAMap's own
 // vector tiles (/vt/, see tiles.py), in colours close to openstreetmap.org's.
-// The official map (GTADB tiles) can be switched on for comparison. On the
+// The official map (GTADB tiles) can be switched on for comparison, and so
+// can a magenta outline around everything the models drew that nobody has
+// checked yet (review=1 in the tiles, ogm:review in the data). On the
 // home page the "Edit" links follow the map; changeset and element pages
 // outline what they show.
 (function () {
@@ -56,6 +58,22 @@
     return out;
   }
 
+  // unchecked model data: outlines of areas and buildings, a glow along roads
+  var REVIEW = '#d81bd0';
+  function reviewLayers() {
+    var hidden = { visibility: 'none' };
+    var only = ['==', ['get', 'review'], 1];
+    return ['landuse', 'water', 'building'].map(function (l) {
+      return { id: 'review-' + l, type: 'line', source: 'ogm', 'source-layer': l, filter: only, layout: hidden,
+        minzoom: l === 'building' ? 14 : 10,
+        paint: { 'line-color': REVIEW, 'line-opacity': 0.8, 'line-width': zoomed([10, 0.6, 16, 1.5, 20, 3]) } };
+    }).concat([{
+      id: 'review-road', type: 'line', source: 'ogm', 'source-layer': 'road', filter: only,
+      layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': REVIEW, 'line-opacity': 0.45, 'line-width': zoomed([10, 2, 13, 4, 16, 9, 20, 26]) }
+    }]);
+  }
+
   function style(origin) {
     var landuse = [
       ['residential', '#e0dfdf'], ['commercial', '#f2dad9'], ['industrial', '#ebdbe8'], ['military', '#f3e3dd'],
@@ -103,6 +121,7 @@
             paint: { 'line-color': '#ffffff', 'line-width': zoomed([13, 0.5, 16, 1.5, 20, 3]), 'line-dasharray': [3, 3] } }
         ])
         .concat(roadLayers('bridge'))
+        .concat(reviewLayers())
         .concat([
           { id: 'boundary', type: 'line', source: 'ogm', 'source-layer': 'boundary',
             paint: { 'line-color': '#9e7cb5', 'line-width': 1.5, 'line-dasharray': [4, 2] } },
@@ -163,7 +182,29 @@
       toggle.textContent = on ? 'OpenGTAMap' : 'Official map';
     });
 
+    // what the models drew and nobody has checked yet
+    var review = document.createElement('button');
+    review.type = 'button'; review.className = 'map-toggle map-toggle-review'; review.textContent = 'Unchecked';
+    review.title = 'Outline the roads, areas and buildings the OpenGTAMap models drew that no mapper has checked yet';
+    el.appendChild(review);
+    var reviewOn = false;
+    function showReview(on) {
+      reviewOn = on;
+      ['review-landuse', 'review-water', 'review-building', 'review-road'].forEach(function (id) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+      });
+      review.classList.toggle('on', on);
+      try { localStorage.setItem('ogm-review', on ? '1' : '0'); } catch (e) { /* private mode */ }
+      if (on) {
+        fetch('/review/count').then(function (r) { return r.json(); }).then(function (c) {
+          review.textContent = 'Unchecked: ' + c.total.toLocaleString('en');
+        }).catch(function () { /* the count is only a hint */ });
+      } else review.textContent = 'Unchecked';
+    }
+    review.addEventListener('click', function () { showReview(!reviewOn); });
+
     map.on('load', function () {
+      try { if (localStorage.getItem('ogm-review') === '1') showReview(true); } catch (e) { /* private mode */ }
       var focus = null;
       if (geom && geom !== 'null') focus = { type: 'Feature', properties: {}, geometry: JSON.parse(geom) };
       else if (bbox && bbox !== 'null') {

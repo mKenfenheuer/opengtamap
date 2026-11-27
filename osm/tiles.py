@@ -7,6 +7,9 @@ water, waterway, building, road, rail, aeroway, boundary, place, poi. The
 website's style (site.js) draws them; MapLibre enlarges zoom 16 for closer
 views.
 
+Features of elements tagged ogm:review (drawn by the models, not checked
+yet, see ml/map_import.py) carry review=1.
+
 Tiles are cached on disk and rendered on first request. After every save,
 the tiles that the changed elements touch (old and new extents, every zoom)
 are deleted, so the map shows an edit as soon as it is saved. At startup a
@@ -23,7 +26,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 3                       # bump when the layers change: the cache starts afresh
+SCHEMA = 4                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -269,6 +272,11 @@ class Tiles:
             if geom.is_empty: return
             layers[layer].append({'geometry': geom, 'properties': props})
 
+        def marked(t):
+            # what the models drew and nobody has checked yet carries review=1 (site.js highlights it)
+            if 'ogm:review' not in t: return add
+            return lambda layer, geom, props: add(layer, geom, {**props, 'review': 1})
+
         for g in self.land_in(z, bm, clip, tol):
             layers['land'].append({'geometry': g, 'properties': {}})
 
@@ -294,9 +302,9 @@ class Tiles:
             if is_area(t, closed):
                 poly = Polygon(pts)
                 if not poly.is_valid: poly = poly.buffer(0)
-                self.area(t, poly, z, add, min_area)
+                self.area(t, poly, z, marked(t), min_area)
             else:
-                self.line(t, LineString(pts), z, add)
+                self.line(t, LineString(pts), z, marked(t))
 
         # multipolygons and boundaries
         rel_ids = [r[0] for r in db.execute('SELECT id FROM relation_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
@@ -307,7 +315,7 @@ class Tiles:
             t = json.loads(row[0])
             if t.get('type') == 'multipolygon':
                 poly = self.multipolygon(db, r_id)
-                if poly is not None: self.area(t, poly, z, add, min_area)
+                if poly is not None: self.area(t, poly, z, marked(t), min_area)
             elif t.get('type') == 'boundary' and z >= 10:
                 for m_ in db.execute("SELECT ref FROM relation_members WHERE relation_id = ? AND type = 'way'", (r_id,)).fetchall():
                     c = db.execute('SELECT n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id = ? ORDER BY wn.seq', m_).fetchall()

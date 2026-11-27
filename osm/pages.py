@@ -287,6 +287,9 @@ def edit_page(user, csrf, token):
     body = '''
 <div id="id-container"></div>
 <div id="lm-tools">
+  <button id="lm-review" type="button" title="Highlight what the OpenGTAMap models drew that no mapper has checked yet">Unchecked</button>
+  <button id="lm-next" type="button" title="Go to the nearest unchecked element (Shift+J)">Next unchecked</button>
+  <button id="lm-checked" type="button" title="The selection is right: remove ogm:review from it (Shift+K)">Checked</button>
   <button id="lm-union" type="button" title="Merge the selected touching areas into one (Shift+U)">Union areas</button>
   <span id="lm-msg" role="status"></span>
 </div>

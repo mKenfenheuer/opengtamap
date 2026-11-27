@@ -6,7 +6,21 @@
   padding: 6px 12px; border: 0; border-radius: 4px; background: #7092ff; color: #fff; cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
 }
-#lm-union[disabled] { display: none; }
+#lm-union[disabled], #lm-checked[disabled] { display: none; }
+#lm-review, #lm-next, #lm-checked {
+  padding: 6px 12px; border: 0; border-radius: 4px; background: #fff; color: #333; cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+}
+#lm-review.on { background: #d81bd0; color: #fff; }
+#lm-checked { background: #2e9e4f; color: #fff; }
+#lm-next[disabled] { opacity: .6; cursor: wait; }
+/* what the models drew and nobody has checked yet: a magenta glow (iD's shadow path) */
+body.ogm-review-on .ideditor path.shadow.ogm-review:not(.selected):not(.hover):not(.related) {
+  stroke: #d81bd0; stroke-opacity: 0.35;
+}
+body.ogm-review-on .ideditor path.area.shadow.ogm-review:not(.selected):not(.hover):not(.related) {
+  stroke-width: 8; stroke-opacity: 0.45;
+}
 #lm-msg { background: rgba(0, 0, 0, .75); color: #fff; padding: 4px 8px; border-radius: 4px; }
 #lm-msg:empty { display: none; }
 #lm-credit {

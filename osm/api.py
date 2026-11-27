@@ -354,6 +354,40 @@ def upload(cs, xml_text):
     return ET.tostring(out, encoding='unicode')
 
 
+# ---------- elements still to check ----------
+
+# ml/map_import.py tags what the models drew ogm:review=model; a mapper
+# removes the tag once the element is right (the editor's "Checked" button)
+REVIEW_LIKE = '%"ogm:review": %'
+
+
+def review_count():
+    w = DB.execute('SELECT COUNT(*) FROM ways WHERE visible = 1 AND tags LIKE ?', (REVIEW_LIKE,)).fetchone()[0]
+    r = DB.execute('SELECT COUNT(*) FROM relations WHERE visible = 1 AND tags LIKE ?', (REVIEW_LIKE,)).fetchone()[0]
+    return {'ways': w, 'relations': r, 'total': w + r}
+
+
+def review_next(lat, lon, exclude=()):
+    """The unchecked way or relation whose middle lies nearest to lat/lon,
+    leaving out the ids in exclude ('w12', 'r3')."""
+    ex = set(exclude)
+    d = 0.002                                       # about 220 m, then 4 times wider each round
+    while True:
+        best = None
+        for kind, table in (('way', 'way_box'), ('relation', 'relation_box')):
+            for i, a, b, c, e in DB.execute(f'''SELECT x.id, b.minlat, b.maxlat, b.minlon, b.maxlon FROM {table} b JOIN {kind}s x ON x.id = b.id
+                                              WHERE b.maxlat >= ? AND b.minlat <= ? AND b.maxlon >= ? AND b.minlon <= ?
+                                              AND x.visible = 1 AND x.tags LIKE ?''', (lat - d, lat + d, lon - d, lon + d, REVIEW_LIKE)):
+                if kind[0] + str(i) in ex: continue
+                clat, clon = (a + b) / 2, (c + e) / 2
+                dist = ((clat - lat) ** 2 + (clon - lon) ** 2) ** 0.5
+                if best is None or dist < best[0]: best = (dist, kind, i, clat, clon)
+        if best and (best[0] <= d or d > 1): break
+        if d > 1: return None
+        d *= 4
+    return {'type': best[1], 'id': best[2], 'lat': best[3], 'lon': best[4]}
+
+
 # ---------- geometry for the website ----------
 
 def geometry(kind, i):

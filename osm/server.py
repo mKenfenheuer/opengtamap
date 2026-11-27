@@ -201,6 +201,14 @@ class Handler(BaseHTTPRequestHandler):
             if CANONICAL_HOST and EDITOR_HOST and h == EDITOR_HOST:
                 return self.send(301, b'', 'text/plain', {'Location': f'https://{CANONICAL_HOST}/edit'})
             if p.startswith('/api/'): return self.api_get(p, q)
+            if p == '/review/count':
+                with LOCK: return self.send(200, api.review_count())
+            if p == '/review/next':
+                try: lat, lon = float(q['lat'][0]), float(q['lon'][0])
+                except (KeyError, ValueError): return self.send(400, 'lat and lon are required', 'text/plain')
+                exclude = [x for x in q.get('exclude', [''])[0].split(',') if re.fullmatch(r'[wr]\d+', x)][:2000]
+                with LOCK: found = api.review_next(lat, lon, exclude); left = api.review_count()['total']
+                return self.send(200, {'next': found, 'total': left})
             if p.startswith('/vt/'):
                 m = re.fullmatch(r'/vt/(\d+)/(\d+)/(\d+)\.pbf', p)
                 data = MAP.get(*map(int, m.groups())) if m else None

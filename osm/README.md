@@ -120,6 +120,13 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
 - **Union areas** (button, or Shift+U) merges the selected touching areas
   into one: roof faces into a building, pieces of a park into one park. iD
   itself can only group areas into a multipolygon.
+- **Checking what the models drew:** the roads, surfaces and buildings
+  that `ml/map_import.py` loaded carry `ogm:review=model` until a mapper
+  has checked them. *Unchecked* outlines them in magenta. *Next unchecked*
+  (Shift+J) selects the nearest one; *Checked* (Shift+K) removes the tag
+  from the selection (and from its multipolygon), and saving keeps that.
+  The home page's map has the same *Unchecked* switch with the number
+  left; `/review/count` and `/review/next?lat=&lon=` serve both.
 - Districts: draw an area and pick a preset such as *Neighbourhood*
   (`place=neighbourhood`) or *Suburb*; or a boundary relation.
 - Curves are polylines with nodes, as in OSM: add nodes on a bend, or use
