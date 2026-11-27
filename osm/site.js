@@ -136,6 +136,11 @@
         .concat(roadLayers('bridge'))
         .concat(reviewLayers())
         .concat([
+          // in 3D (the 3D button), buildings rise from zoom 15.5: their height, or a standard height by kind and size
+          { id: 'building-3d', type: 'fill-extrusion', source: 'ogm', 'source-layer': 'building', minzoom: 15, layout: { visibility: 'none' },
+          paint: { 'fill-extrusion-color': ['case', ['has', 'estimated'], '#d9d0c9', '#cfc3b8'],
+            'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 15, 0, 16, ['coalesce', ['get', 'render_height'], 8]],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': 0.92 } },
           { id: 'boundary', type: 'line', source: 'ogm', 'source-layer': 'boundary',
             paint: { 'line-color': '#9e7cb5', 'line-width': 1.5, 'line-dasharray': [4, 2] } },
           { id: 'gtadb', type: 'raster', source: 'gtadb', layout: { visibility: 'none' } },
@@ -192,7 +197,7 @@
     }
     var map = new maplibregl.Map({
       container: el, style: style(window.location.origin), center: center, zoom: zoom,
-      minZoom: 10, maxZoom: 20, attributionControl: { compact: false }, dragRotate: false, pitchWithRotate: false,
+      minZoom: 10, maxZoom: 20, maxPitch: 70, attributionControl: { compact: false }, dragRotate: false, pitchWithRotate: false,
       hash: view ? 'map' : false              // the home page keeps its place in the address, as on openstreetmap.org
     });
     map.touchZoomRotate.disableRotation();
@@ -232,8 +237,28 @@
     }
     review.addEventListener('click', function () { showReview(!reviewOn); });
 
+    // 3D: tilt the map and raise the buildings; right-drag (or two fingers) turns and tilts it then
+    var threeD = document.createElement('button');
+    threeD.type = 'button'; threeD.className = 'map-toggle map-toggle-3d'; threeD.textContent = '3D';
+    threeD.title = 'Tilt the map and show buildings in 3D (heights are standard heights until mappers add real ones)';
+    el.appendChild(threeD);
+    function show3D(on) {
+      if (map.getLayer('building-3d')) map.setLayoutProperty('building-3d', 'visibility', on ? 'visible' : 'none');
+      threeD.classList.toggle('on', on);
+      if (on) {
+        map.dragRotate.enable(); map.touchZoomRotate.enableRotation(); map.touchPitch.enable();
+        map.easeTo({ pitch: 55, zoom: Math.max(map.getZoom(), 16), duration: 800 });
+      } else {
+        map.dragRotate.disable(); map.touchZoomRotate.disableRotation();
+        map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+      }
+      try { localStorage.setItem('ogm-3d', on ? '1' : '0'); } catch (e) { /* private mode */ }
+    }
+    threeD.addEventListener('click', function () { show3D(!threeD.classList.contains('on')); });
+
     map.on('load', function () {
       try { if (localStorage.getItem('ogm-review') === '1') showReview(true); } catch (e) { /* private mode */ }
+      try { if (localStorage.getItem('ogm-3d') === '1') show3D(true); } catch (e) { /* private mode */ }
       var focus = null;
       if (geom && geom !== 'null') focus = { type: 'Feature', properties: {}, geometry: JSON.parse(geom) };
       else if (bbox && bbox !== 'null') {

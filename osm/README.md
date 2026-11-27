@@ -83,6 +83,10 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
   (or `OGM_TERRAIN`), written by `ml/height_publish.py`: contour lines and
   depth bands go into the vector tiles (layers `contour` and `depth`), and
   `/dem/{z}/{x}/{y}.png` serves Terrain-RGB tiles for the hillshade.
+- *3D* tilts the map and raises the buildings from zoom 15: height= or
+  building:levels= where mapped, otherwise a standard height by kind
+  (house 6 m, apartments 18 m, ...) or footprint (4 to 18 m), drawn a shade
+  lighter. Standard heights are not written into the data.
 - The tiles are rendered ahead in a separate process at low priority, so
   the site and the API stay responsive while a whole new cache is built.
 

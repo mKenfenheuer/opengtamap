@@ -31,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 8                       # bump when the layers change: the cache starts afresh
+SCHEMA = 9                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -122,6 +122,24 @@ def landuse_class(tags):
 
 def is_water(tags):
     return any(tags.get(k) == v for k, v in WATER)
+
+
+# standard heights while a building has no height of its own (metres): by kind, else by footprint
+KIND_HEIGHT = {'house': 6, 'detached': 6, 'semidetached_house': 6, 'terrace': 7, 'residential': 9, 'bungalow': 4,
+               'apartments': 18, 'hotel': 24, 'commercial': 14, 'office': 16, 'retail': 8, 'supermarket': 7,
+               'industrial': 10, 'warehouse': 10, 'hangar': 14, 'garage': 3, 'garages': 3, 'shed': 3, 'kiosk': 3,
+               'roof': 4, 'carport': 3, 'church': 15, 'school': 10, 'hospital': 20, 'stadium': 25, 'parking': 12}
+
+
+def building_height(t, area, props):
+    """(height in metres, estimated?) from height=, building:levels= or a standard height."""
+    if 'height' in props: return props['height'], False
+    if 'levels' in props: return round(props['levels'] * 3.2 + 1, 1), False
+    kind = t.get('building') or t.get('building:part')
+    if kind in KIND_HEIGHT: return KIND_HEIGHT[kind], True
+    for limit, h in ((80, 4), (300, 7), (1500, 10), (5000, 14)):
+        if area < limit: return h, True
+    return 18, True
 
 
 def name_props(tags, out):
@@ -391,6 +409,10 @@ class Tiles:
                 if k in t:
                     try: props['height' if k == 'height' else 'levels'] = float(str(t[k]).split()[0])
                     except ValueError: pass
+            props['render_height'], est = building_height(t, poly.area, props)
+            if est: props['estimated'] = 1
+            try: props['render_min_height'] = float(str(t.get('min_height', 0)).split()[0]) if 'min_height' in t else 3.2 * float(t.get('building:min_level', 0))
+            except ValueError: pass
             add('building', poly, name_props(t, props))
             return
         if is_water(t):

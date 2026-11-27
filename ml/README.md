@@ -142,5 +142,18 @@ vectorised import, which had hooks and false links at switches.
 track and road where they cross at grade (motorways excepted) and lifts the
 elevated Metrorail and Metromover onto layer 1.
 
+## Shores and bridges
+
+`water_islands.py DB OUT.osc` lets land and water share their outlines, as
+mapped by hand on the first islands: an island's land cover polygon becomes
+the inner ring of the water multipolygon around it, and with `--lakes` a
+lake becomes the inner ring of the grass or scrub around it. Old rings for
+the same island or lake go; where the land cover covers less than 85 % of
+such a ring (built-up ground), it stays.
+
+`bridges.py DB OUT.osc` splits roads and railways where they run over water
+(lakes, canals, the sea), and motorways where they cross other roads or
+railways, and tags those pieces bridge=yes, layer=1.
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.

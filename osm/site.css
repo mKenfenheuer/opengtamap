@@ -95,6 +95,7 @@ body.page-edit #id-container { position: absolute; top: 48px; left: 0; right: 0;
 }
 .map-toggle.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 .map-toggle-review { bottom: 76px; }
+.map-toggle-3d { bottom: 116px; }
 .map-toggle-review.on { background: #d81bd0; border-color: #d81bd0; }
 .map { position: relative; }
 
