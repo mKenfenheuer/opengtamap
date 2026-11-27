@@ -25,11 +25,20 @@ WATER = {('natural', 'water'), ('waterway', 'riverbank'), ('landuse', 'reservoir
          ('leisure', 'swimming_pool'), ('natural', 'bay')}
 
 
+PAVED = {('highway', 'pedestrian'), ('place', 'square'), ('aeroway', 'apron'),
+         ('area:highway', 'yes'), ('landuse', 'garages'), ('amenity', 'fuel'), ('man_made', 'pier')}
+
+
 def kind_of(t):
     hw = t.get('highway')
     if hw in ROADS:
-        if hw == 'service' and t.get('service') in ('driveway', 'parking_aisle', 'drive-through', 'emergency_access'): return None
+        if t.get('area') == 'yes': return 'paved'
+        # drawn on the map like a road, but not one: parking aisles, driveways
+        if hw == 'service' and t.get('service') in ('driveway', 'parking_aisle', 'drive-through', 'emergency_access'): return 'aisle'
         return 'road'
+    # car parks: the GTA map draws them as ground with light lanes (the aisles)
+    if t.get('amenity') == 'parking' or t.get('parking') in ('surface', 'multi-storey'): return 'parking'
+    if set(t.items()) & PAVED: return 'paved'
     if t.get('railway') in ('rail', 'light_rail', 'subway', 'monorail') and t.get('tunnel') != 'yes': return 'rail'
     if 'building' in t and t.get('building') != 'no': return 'building'
     if t.get('natural') == 'coastline': return 'coastline'
@@ -71,7 +80,7 @@ class H(osmium.SimpleHandler):
         if a.from_way(): return                        # closed ways are handled as ways
         t = {tag.k: tag.v for tag in a.tags}
         k = kind_of(t)
-        if k not in ('water', 'grass', 'wood', 'sand', 'building'): return
+        if k not in ('water', 'grass', 'wood', 'sand', 'building', 'paved', 'parking'): return
         try:
             for outer in a.outer_rings():
                 ring = [self.xy(n.location) for n in outer]
