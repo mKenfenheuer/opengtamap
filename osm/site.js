@@ -155,6 +155,11 @@
           { id: 'poi-label', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['has', 'name'],
             layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top' },
             paint: { 'text-color': '#6b4a26', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
+          // summits: a small triangle, the name and the height
+          { id: 'peak', type: 'symbol', source: 'ogm', 'source-layer': 'peak', minzoom: 12,
+            layout: { 'text-field': ['concat', '▲ ', ['get', 'name'], ['case', ['has', 'ele'], ['concat', '\n', ['to-string', ['get', 'ele']], ' m'], '']],
+              'text-font': FONT, 'text-size': zoomed([12, 11, 16, 13]), 'text-anchor': 'top', 'text-offset': [0, -0.4] },
+            paint: { 'text-color': '#6b4a26', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
           // counties and the state only in the overview, in grey; the places by rank, larger ones first
           { id: 'region-label', type: 'symbol', source: 'ogm', 'source-layer': 'place', maxzoom: 12,
             filter: ['in', ['get', 'class'], ['literal', ['county', 'state']]],

@@ -31,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 6                       # bump when the layers change: the cache starts afresh
+SCHEMA = 7                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -294,7 +294,7 @@ class Tiles:
         min_area = (size / 512 * 2) ** 2              # areas under 2 x 2 screen pixels are left out
         padlon, padlat = (maxlon - minlon) * 64 / EXTENT, (maxlat - minlat) * 64 / EXTENT
         q = (minlat - padlat, maxlat + padlat, minlon - padlon, maxlon + padlon)
-        layers = {k: [] for k in ('depth', 'land', 'landuse', 'contour', 'water', 'waterway', 'building', 'road', 'rail', 'aeroway', 'boundary', 'place', 'poi')}
+        layers = {k: [] for k in ('depth', 'land', 'landuse', 'contour', 'water', 'waterway', 'building', 'road', 'rail', 'aeroway', 'boundary', 'place', 'peak', 'poi')}
 
         def add(layer, geom, props):
             if geom is None or geom.is_empty: return
@@ -432,6 +432,13 @@ class Tiles:
             rank = PLACE_RANK[t['place']]
             if z >= PLACE_MINZOOM[rank]:
                 layers['place'].append({'geometry': p, 'properties': {'class': t['place'], 'name': t['name'], 'rank': rank}})
+            return
+        if t.get('natural') in ('peak', 'hill', 'volcano') and t.get('name'):
+            if z >= 12:
+                props = {'class': t['natural'], 'name': t['name']}
+                try: props['ele'] = int(float(str(t.get('ele', '')).split()[0]))
+                except (ValueError, IndexError): pass
+                layers['peak'].append({'geometry': p, 'properties': props})
             return
         if z < 15: return
         cls = next((t[k] for k in POI_KEYS if k in t), None)

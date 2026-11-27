@@ -19,6 +19,11 @@ ways) keep their end nodes, which they share with the next piece. A ring
 that would become invalid or change its area by more than 15 % stays as it
 is.
 
+With --buildings it straightens the buildings and squares the models drew
+instead: Douglas-Peucker at 0.75 m (0.5 m where that would change the area
+by more than 10 %) removes the steps of the 0.5 m pixels from slanted walls
+and keeps the corners.
+
 Writes an osmChange: new nodes, the ways with their new node lists, and the
 old nodes deleted where nothing else uses them.
 """
@@ -57,17 +62,32 @@ def smooth(xy, closed, sigma, step=STEP, tol=TOL):
     return np.array(LineString(sm).simplify(tol).coords)
 
 
+def straighten(xy, closed, tol):
+    """Buildings and squares: Douglas-Peucker at tol m, which takes out the steps
+    of the model's 0.5 m pixels and keeps the corners sharp."""
+    if closed:
+        ring = Polygon(xy).simplify(tol, preserve_topology=True)
+        if ring.is_empty or ring.geom_type != 'Polygon' or len(ring.exterior.coords) < 4: return None
+        return np.array(ring.exterior.coords)
+    ln = LineString(xy).simplify(tol)
+    return np.array(ln.coords) if len(ln.coords) >= 2 else None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('db'); ap.add_argument('out'); ap.add_argument('--sigma', type=float, default=3.0)
+    ap.add_argument('--buildings', action='store_true', help='straighten buildings and squares instead (Douglas-Peucker, 0.75 m)')
     a = ap.parse_args()
     db = sqlite3.connect(f'file:{a.db}?mode=ro', uri=True)
     ways = {i: (v, c, json.loads(t) if t else {}) for i, v, c, t in db.execute('SELECT id, version, changeset, tags FROM ways WHERE visible = 1')}
-    surface = lambda t: any(t.get(k) == v for k, v in SURFACE)
+    if a.buildings:
+        surface = lambda t: bool(t.get('building')) or (t.get('highway') == 'pedestrian' and t.get('area') == 'yes')
+    else:
+        surface = lambda t: any(t.get(k) == v for k, v in SURFACE)
     target = {}                                            # way -> why
     for i, (v, c, t) in ways.items():
         if 'ogm:review' in t and surface(t): target[i] = 'surface'
-        elif t.get('natural') == 'coastline' and v == 1: target[i] = 'coastline'
+        elif not a.buildings and t.get('natural') == 'coastline' and v == 1: target[i] = 'coastline'
     for r, t in db.execute('SELECT id, tags FROM relations WHERE visible = 1'):
         t = json.loads(t) if t else {}
         if t.get('type') == 'multipolygon' and 'ogm:review' in t and surface(t):
@@ -88,23 +108,29 @@ def main():
         xy = np.array([loc[n][:2] for n in ids])
         closed = ids[0] == ids[-1]
         sm = None
-        for sigma in (a.sigma, 2.0, 1.2):                        # small shapes take a gentler smoothing
-            cand = smooth(xy[:-1] if closed else xy, closed, sigma)
+        tries = ((0.75, 0.10), (0.5, 0.10)) if a.buildings else ((a.sigma, 0.15), (2.0, 0.15), (1.2, 0.15))
+        for size, max_change in tries:                        # small shapes take a gentler treatment
+            cand = straighten(xy, closed, size) if a.buildings else smooth(xy[:-1] if closed else xy, closed, size)
             if cand is None or len(cand) >= len(ids) * 3: continue   # too short, or a blow-up of the node count
+            if a.buildings and len(cand) >= len(ids): continue      # nothing to straighten
             if closed:
                 before, after = Polygon(xy), Polygon(cand)
-                if not after.is_valid or before.area <= 0 or abs(after.area / before.area - 1) > 0.15: continue
+                if not after.is_valid or before.area <= 0 or abs(after.area / before.area - 1) > max_change: continue
             sm = cand; break
         if sm is None: kept += 1; continue
         inner = sm[:-1] if closed else sm[1:-1]
+        at = {(round(x, 4), round(y, 4)): n for n, (x, y) in zip(ids, xy)}       # corners kept as they were keep their node
         fresh = []
         for x, y in inner:
-            new_nodes.append(f'<node id="{nid}" version="0" lat="{y / M:.9f}" lon="{x / M:.9f}"/>'); fresh.append(nid); nid -= 1
+            n = at.get((round(x, 4), round(y, 4)))
+            if n is None:
+                new_nodes.append(f'<node id="{nid}" version="0" lat="{y / M:.9f}" lon="{x / M:.9f}"/>'); n = nid; nid -= 1
+            fresh.append(n)
         nl = fresh + [fresh[0]] if closed else [ids[0]] + fresh + [ids[-1]]
         v, c, t = ways[w]
         mods.append(f'<way id="{w}" version="{v}">' + ''.join(f'<nd ref="{n}"/>' for n in nl)
                     + ''.join(f'<tag k={quoteattr(k)} v={quoteattr(str(val))}/>' for k, val in t.items()) + '</way>')
-        keep_ends = set() if closed else {ids[0], ids[-1]}
+        keep_ends = (set() if closed else {ids[0], ids[-1]}) | set(fresh)
         for n in set(ids) - keep_ends:
             if used_by[n] == 1 and not loc[n][3]: dead.add(n)
     with open(a.out, 'w', encoding='utf-8') as f:

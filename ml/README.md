@@ -120,5 +120,15 @@ nodes (city, towns, islands, counties, suburbs and neighbourhoods, each at
 the medoid of its landmarks), points of interest (categories with an OSM
 tag) and names of the buildings and water named landmarks stand in.
 
+`gtadb_names.py DB HEIGHT2M.npy GRID.json OUT.osc` adds the summits GTADB
+names (moved to the highest point of the height map within 300 m, with
+their height) and street names from landmark addresses: the road stroke the
+landmarks of a street sit nearest to, and its continuations on the same
+line, get the name between the outermost landmarks.
+
+`smooth_areas.py --buildings` straightens the buildings and squares the
+models drew (Douglas-Peucker at 0.75 m): slanted walls lose the steps of
+the pixels, corners stay.
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.
