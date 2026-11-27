@@ -79,6 +79,12 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
 - "Official map" switches to the GTADB tiles for comparison; iD keeps them
   as its background for tracing.
 - Labels use the fonts of demotiles.maplibre.org.
+- Relief and sea depth come from files in `terrain/` next to the database
+  (or `OGM_TERRAIN`), written by `ml/height_publish.py`: contour lines and
+  depth bands go into the vector tiles (layers `contour` and `depth`), and
+  `/dem/{z}/{x}/{y}.png` serves Terrain-RGB tiles for the hillshade.
+- The tiles are rendered ahead in a separate process at low priority, so
+  the site and the API stay responsive while a whole new cache is built.
 
 ### Accounts
 

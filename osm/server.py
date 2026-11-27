@@ -75,6 +75,14 @@ CAPABILITIES = {
     'policy': {'imagery': {'blacklist': []}}}
 
 
+class Server(ThreadingHTTPServer):
+    # a browser opens many connections at once (map tiles, vector tiles, heights,
+    # the API), more so behind a proxy; the default backlog of 5 turned the
+    # surplus away, which iD and MapLibre saw as failed requests
+    request_queue_size = 256
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -89,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        cacheable = self.path.startswith(('/tiles/', '/id/', '/leaflet/', '/maplibre/', '/polygon-clipping.js', '/aes.js'))
+        cacheable = self.path.startswith(('/tiles/', '/dem/', '/id/', '/leaflet/', '/maplibre/', '/polygon-clipping.js', '/aes.js'))
         if self.path.startswith('/vt/') and code == 200:
             self.send_header('Cache-Control', 'public, max-age=60')      # edits show within a minute
         else:
@@ -214,6 +222,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = MAP.get(*map(int, m.groups())) if m else None
                 if data is None: return self.send(404, 'no tile', 'text/plain')
                 return self.send(200, data, 'application/vnd.mapbox-vector-tile')
+            if p.startswith('/dem/'):
+                m = re.fullmatch(r'/dem/(\d+)/(\d+)/(\d+)\.png', p)
+                f = m and os.path.join(MAP.terrain_dir, 'dem', *m.groups()[:2], m.group(3) + '.png')
+                return self.file(f) if f and os.path.isfile(f) else self.send(204, b'', 'image/png')
             if p.startswith('/maplibre/'):
                 f = self.under(MAPLIBRE, p[len('/maplibre/'):])
                 return self.file(f) if f else self.send(404, 'not found', 'text/plain')
@@ -603,10 +615,14 @@ if __name__ == '__main__':
     if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
     DB = osmdb.connect(a.db)
     api.DB = DB
-    MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'))
+    MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'),
+                      os.environ.get('OGM_TERRAIN') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'terrain'))
     # render the whole map ahead, so no visitor waits for a cold cache after a
-    # deploy or an import (tiles already cached are skipped)
-    threading.Thread(target=MAP.prewarm, kwargs={'upto': tiles.MAXZOOM}, daemon=True).start()
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    # deploy or an import (tiles already cached are skipped); in a process of
+    # its own at low priority, so the site and the API stay quick meanwhile
+    import subprocess
+    subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'tiles.py'), 'prewarm', a.db, MAP.cache, MAP.terrain_dir],
+                     preexec_fn=lambda: os.nice(15))
+    srv = Server((a.host, a.port), Handler)
     print(f'{BRAND}: http://{lan_address()}:{a.port}/  (and http://localhost:{a.port}/)', flush=True)
     srv.serve_forever()

@@ -65,5 +65,41 @@ python osm/admin.py --db leonida.db apply build/ml/import.osc.gz --user "OpenGTA
   touched. Everything new carries `ogm:review=model` until a mapper has
   checked it (see `osm/README.md`).
 
+## Motorway directions
+
+`motorway_direction.py DB OUT.osc` points every motorway the models drew in
+the direction of travel. Leonida drives on the right, so the opposite
+carriageway lies on the left; ways that continue one another straight on
+form one carriageway and share its direction, and neighbours count by the
+length of their carriageway (a long opposite carriageway outvotes a ramp
+beside it). Ramps take their direction from their junctions (an exit leaves
+beside an outgoing way, an entry beside an incoming one).
+
+## Heights and water depth
+
+GTADB's 3D view has an elevation grid of Leonida: a height every 10 m, from
+the sea bed (-300 m) to Mount Kalaga (403 m). It is not in GTADB's
+repository; it was saved once from map.gtadb.org into
+`source/gtadb-elevation/elevation.bin` (not committed).
+
+1. `height_data.py` puts the official map, the Yanis V18 community map and
+   the grid on one raster of 2 m per pixel (5 x 5 pixels per grid value).
+2. `height_train.py` trains a U-Net to add what the maps show below the
+   grid's resolution: it gets the grid coarsened to 20-40 m and must match
+   the 10 m grid. On held-out land it does (40 m to 10 m: 1.03 m RMSE,
+   bicubic 1.21 m; 20 m to 10 m: 0.59 m, bicubic 0.64 m). `height_eval.py`
+   splits that by land, shallow and deep water.
+3. `height_infer.py` gives it the full 10 m grid: a height map of 2 m.
+4. `height_publish.py` writes contour lines (every 10 m), depth bands of
+   the sea floor and Terrain-RGB tiles for MapLibre's hillshade; the site
+   reads them from `terrain/` next to the database.
+
+```sh
+python ml/height_data.py build/ml/height
+# on a GPU machine: height_train.py, then height_infer.py -> build/ml/height/model2/height2m.npy
+python ml/height_publish.py build/ml/height/model2/height2m.npy build/ml/height/grid.json build/ml/height/model2/terrain
+rsync -a build/ml/height/model2/terrain/ SERVER:/mnt/opengtamap/data/terrain/
+```
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.

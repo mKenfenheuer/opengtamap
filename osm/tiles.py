@@ -7,6 +7,11 @@ water, waterway, building, road, rail, aeroway, boundary, place, poi. The
 website's style (site.js) draws them; MapLibre enlarges zoom 16 for closer
 views.
 
+Two layers come from files, not from the database: contour (lines every
+10 m, {"ele", "index"}) and depth (sea floor bands, {"depth"}), read from
+OGM_TERRAIN (default: terrain/ next to the database; ml/height_publish.py
+writes them). Without those files the layers stay empty.
+
 Features of elements tagged ogm:review (drawn by the models, not checked
 yet, see ml/map_import.py) carry review=1.
 
@@ -26,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 4                       # bump when the layers change: the cache starts afresh
+SCHEMA = 5                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -126,9 +131,31 @@ def name_props(tags, out):
 
 # ---------- the renderer ----------
 
+class Terrain:
+    """Contour lines and depth bands from GeoJSON files, in mercator metres, searchable by box."""
+    def __init__(self, folder):
+        self.layers = {}
+        for name, fn in (('contour', 'contours.geojson'), ('depth', 'depth.geojson')):
+            path = os.path.join(folder, fn) if folder else None
+            if not path or not os.path.exists(path): continue
+            geoms, props = [], []
+            for f in json.load(open(path))['features']:
+                g = shapely.geometry.shape(f['geometry'])
+                geoms.append(shapely.transform(g, lambda a: merc(a))); props.append(f['properties'])
+            self.layers[name] = (geoms, props, shapely.STRtree(geoms))
+
+    def query(self, name, clip):
+        if name not in self.layers: return []
+        geoms, props, tree = self.layers[name]
+        return [(geoms[i], props[i]) for i in tree.query(clip)]
+
+
 class Tiles:
-    def __init__(self, db_path, cache_dir):
+    def __init__(self, db_path, cache_dir, terrain_dir=None):
         self.db_path = db_path
+        if terrain_dir is None: terrain_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'terrain')
+        self.terrain_dir = terrain_dir
+        self.terrain = Terrain(terrain_dir)
         self.cache = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
         stamp = os.path.join(cache_dir, 'schema')
@@ -262,7 +289,7 @@ class Tiles:
         min_area = (size / 512 * 2) ** 2              # areas under 2 x 2 screen pixels are left out
         padlon, padlat = (maxlon - minlon) * 64 / EXTENT, (maxlat - minlat) * 64 / EXTENT
         q = (minlat - padlat, maxlat + padlat, minlon - padlon, maxlon + padlon)
-        layers = {k: [] for k in ('land', 'landuse', 'water', 'waterway', 'building', 'road', 'rail', 'aeroway', 'boundary', 'place', 'poi')}
+        layers = {k: [] for k in ('depth', 'land', 'landuse', 'contour', 'water', 'waterway', 'building', 'road', 'rail', 'aeroway', 'boundary', 'place', 'poi')}
 
         def add(layer, geom, props):
             if geom is None or geom.is_empty: return
@@ -279,6 +306,10 @@ class Tiles:
 
         for g in self.land_in(z, bm, clip, tol):
             layers['land'].append({'geometry': g, 'properties': {}})
+        for g, p in sorted(self.terrain.query('depth', clip), key=lambda gp: gp[1]['depth']):   # deeper on top
+            add('depth', g, {'depth': p['depth']})
+        for g, p in self.terrain.query('contour', clip):
+            if z >= 14 or (z >= 12 and p.get('index')): add('contour', g, dict(p))
 
         # ways that reach into the tile
         way_ids = [r[0] for r in db.execute('SELECT id FROM way_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
@@ -413,3 +444,9 @@ class Tiles:
             ins = list(polygonize(linemerge(inner)))
             if ins: g = g.difference(unary_union(ins))
         return g
+
+
+if __name__ == '__main__':
+    # python3 osm/tiles.py prewarm DB CACHE_DIR [TERRAIN_DIR]: render every tile not cached yet
+    if len(sys.argv) >= 4 and sys.argv[1] == 'prewarm':
+        Tiles(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None).prewarm()

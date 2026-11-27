@@ -91,13 +91,26 @@
       sources: {
         ogm: { type: 'vector', tiles: [origin + '/vt/{z}/{x}/{y}.pbf'], minzoom: 10, maxzoom: 16,
           attribution: '© <a href="/copyright">OpenGTAMap contributors</a> (ODbL)' },
+        // heights from GTADB's elevation grid, refined to 2 m (ml/height_publish.py)
+        dem: { type: 'raster-dem', tiles: [origin + '/dem/{z}/{x}/{y}.png'], encoding: 'mapbox', tileSize: 256,
+          minzoom: 10, maxzoom: 15, bounds: [-0.0967, -0.0828, 0.0368, 0.0967],
+          attribution: 'Relief and depth: elevation grid of <a href="https://map.gtadb.org">GTADB</a>, Yanis GTA VI Community Map' },
         gtadb: { type: 'raster', tiles: [origin + '/tiles/{z}/{x}/{y}.jpg'], tileSize: 256, minzoom: 11, maxzoom: 18,
           attribution: 'Official map: GTA VI Map Tiles (CC BY 4.0) — <a href="https://map.gtadb.org">map.gtadb.org</a>' }
       },
       layers: [
         { id: 'sea', type: 'background', paint: { 'background-color': '#aad3df' } },
+        // the sea floor: deeper is darker
+        { id: 'depth', type: 'fill', source: 'ogm', 'source-layer': 'depth',
+          paint: { 'fill-color': ['step', ['get', 'depth'], '#aad3df', 2, '#a2cddb', 5, '#97c5d6', 10, '#8bbcd0', 20, '#7cb0c8', 50, '#6aa1bd', 100, '#5891b2'] } },
         { id: 'land', type: 'fill', source: 'ogm', 'source-layer': 'land', paint: { 'fill-color': '#f2efe9' } },
         { id: 'landuse', type: 'fill', source: 'ogm', 'source-layer': 'landuse', paint: { 'fill-color': color } },
+        { id: 'hillshade', type: 'hillshade', source: 'dem', minzoom: 10,
+          paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#4a5a48', 'hillshade-highlight-color': '#ffffff',
+            'hillshade-accent-color': '#5a6a58', 'hillshade-illumination-direction': 315 } },
+        { id: 'contour', type: 'line', source: 'ogm', 'source-layer': 'contour',
+          paint: { 'line-color': '#a8885e', 'line-opacity': ['case', ['has', 'index'], 0.55, 0.3],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 12, ['case', ['has', 'index'], 0.6, 0.3], 18, ['case', ['has', 'index'], 1.6, 1]] } },
         { id: 'water', type: 'fill', source: 'ogm', 'source-layer': 'water', paint: { 'fill-color': '#aad3df' } },
         { id: 'waterway', type: 'line', source: 'ogm', 'source-layer': 'waterway',
           paint: { 'line-color': '#aad3df', 'line-width': zoomed([10, 0.8, 16, 3, 20, 10]) } },
@@ -133,6 +146,10 @@
           { id: 'water-label', type: 'symbol', source: 'ogm', 'source-layer': 'waterway', minzoom: 13, filter: ['has', 'name'],
             layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12 },
             paint: { 'text-color': '#2a6f97', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } },
+          { id: 'contour-label', type: 'symbol', source: 'ogm', 'source-layer': 'contour', minzoom: 14, filter: ['has', 'index'],
+            layout: { 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'ele']], ' m'], 'text-font': FONT,
+              'text-size': 10, 'symbol-spacing': 400 },
+            paint: { 'text-color': '#8a6a40', 'text-halo-color': '#f2efe9', 'text-halo-width': 1.5 } },
           { id: 'poi', type: 'circle', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['!', ['has', 'area']],
             paint: { 'circle-radius': 4, 'circle-color': '#8a5a2b', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5 } },
           { id: 'poi-label', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['has', 'name'],
