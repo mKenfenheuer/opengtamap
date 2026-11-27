@@ -8,7 +8,8 @@ second file). Roads that continue one another straight on form strokes (as
 in ml/motorway_direction.py).
 
 Names: a label whose text reads like a street ("SW 3rd Ave", "El Joven
-Blvd") and that lies on a stroke (its middle within 14 m of the line,
+Blvd") and that lies on a stroke (on a motorway only a highway's name, such
+as "Admiral Cswy": city streets run beside and under motorways) (its middle within 14 m of the line,
 running along it within 25 degrees) names that stroke. OCR slips are evened
 out first: "SW10th Ave" becomes "SW 10th Ave", "Cicada-Ave" and "CicadaAve"
 "Cicada Ave", "Catalan Blyd" "Catalan Blvd",
@@ -50,6 +51,8 @@ NO_REF = {'service', 'living_street', 'motorway_link', 'trunk_link', 'primary_li
 SUFFIX = (r'St|Ave|Blvd|Rd|Dr|Hwy|Way|Ln|Pl|Pkwy|Ter|Terr|Cir|Ct|Trl|Trail|Causeway|Cswy|Row|Pass|Loop|Expy|Fwy|Tpke|Turnpike'
           r'|Run|Sq|Bridge|Street|Avenue|Boulevard|Road|Drive|Lane|Parkway|Highway|Plaza|Path|Walk|Crossing|Xing|Bend|Cv|Pt|Point|Mall|Alley|Grove|Key')
 STREET = re.compile(rf"^(?:[NSEW]{{1,2}} )?[A-Z0-9][\w'.&\- ]*?\b(?:{SUFFIX})\.?(?: [NSEW]{{1,2}})?$")
+# a motorway takes a name only if it is a highway's: city streets run beside and under motorways
+HIGHWAY_NAME = re.compile(r'\b(Cswy|Causeway|Hwy|Highway|Expy|Expressway|Fwy|Freeway|Tpke|Turnpike|Pkwy|Parkway|Bridge|Skyway|Tollway)\b')
 NAME_R, NAME_D, NAME_ANG = 450.0, 14.0, 25.0
 REF_D, REF_PAIR, REF_JOIN = 30.0, 45.0, 150.0
 REF_R = {'motorway': 2000.0}
@@ -136,6 +139,7 @@ def main():
         p = Point(f['x'], f['y'])
         best = None
         for k in tree.query(p.buffer(NAME_D)):
+            if geoms[k][2].startswith('motorway') and not HIGHWAY_NAME.search(t): continue
             ln = geoms[k][0]; d = ln.distance(p)
             if d > NAME_D: continue
             s = ln.project(p)
@@ -213,18 +217,22 @@ def main():
             if ways[w]['tags'].get('ref') or not ways[w]['free']: continue
             reffed[w] = ';'.join(sorted(best[1], key=lambda r: (KIND_ORDER[r.split()[0]], int(re.sub(r'\D', '', r.split()[1]) or 0))))
 
+    # an earlier run's street names on motorways go again
+    unname = {w for w, d in ways.items() if d['tags']['highway'].startswith('motorway') and d['tags'].get('source:name') == SOURCE
+              and d['free'] and not HIGHWAY_NAME.search(d['tags'].get('name', '')) and w not in named}
     tag = lambda t: ''.join(f'<tag k={quoteattr(k)} v={quoteattr(str(v))}/>' for k, v in t.items())
     with open(a.out, 'w', encoding='utf-8') as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n<osmChange version="0.6" generator="OpenGTAMap ml/yanis_names.py">\n<modify>\n')
-        for w in sorted(set(named) | set(reffed)):
+        for w in sorted(set(named) | set(reffed) | unname):
             t = dict(ways[w]['tags'])
+            if w in unname: t.pop('name', None); t.pop('source:name', None)
             if w in named: t.update({'name': named[w], 'source:name': SOURCE})
             if w in reffed: t.update({'ref': reffed[w], 'source:ref': SOURCE})
             f.write(f'<way id="{w}" version="{ways[w]["version"]}">' + ''.join(f'<nd ref="{n}"/>' for n in ways[w]['ids']) + tag(t) + '</way>\n')
         f.write('</modify>\n</osmChange>\n')
     names = Counter(named.values())
     print(f'labels: {len(reads)} on roads ({dict(rejected)}), {len(count)} spellings, {len(fix)} evened out -> {len(set(r[2] for r in reads))} names on roads')
-    print(f'{len(named)} ways named ({len(names)} streets), {len(disagree)} ways already named differently')
+    print(f'{len(named)} ways named ({len(names)} streets), {len(disagree)} ways already named differently, {len(unname)} street names taken off motorways')
     print(f'shields: {len(sh)} usable, {unplaced} not on a road; {len(reffed)} ways got a ref: {Counter(reffed.values()).most_common(15)}')
     if a.report:
         json.dump({'fixed': fix, 'disagree': disagree[:500], 'streets': names.most_common(),

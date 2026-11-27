@@ -9,6 +9,40 @@
   'use strict';
   var FONT = ['Noto Sans Regular'];
   var FONT_BOLD = ['Noto Sans Bold'];
+  // a road's first route ("US 1" of "US 1;SR 5"), its kind (I, US, SR, CR) and number
+  var FIRST_REF = ['case', ['>=', ['index-of', ';', ['get', 'ref']], 0], ['slice', ['get', 'ref'], 0, ['index-of', ';', ['get', 'ref']]], ['get', 'ref']];
+  var SHIELD_KIND = ['case', ['>=', ['index-of', ' ', FIRST_REF], 0], ['slice', FIRST_REF, 0, ['index-of', ' ', FIRST_REF]], 'X'];
+  var SHIELD_NUM = ['case', ['>=', ['index-of', ' ', FIRST_REF], 0], ['slice', FIRST_REF, ['+', ['index-of', ' ', FIRST_REF], 1]], FIRST_REF];
+
+  // route shields in the usual American shapes, drawn on demand (map 'styleimagemissing'):
+  // "shield-<kind>-<digits>", 1 to 3 digits set the width
+  function drawShield(id) {
+    var m = /^shield-(\w+)-(\d)$/.exec(id);
+    if (!m) return null;
+    var kind = m[1], digits = +m[2], r = 2;
+    var w = digits >= 3 ? 30 : 23, h = 23;
+    var c = document.createElement('canvas'); c.width = w * r; c.height = h * r;
+    var g = c.getContext('2d'); g.scale(r, r); g.lineJoin = 'round';
+    if (kind === 'I') {                                  // Interstate: blue shield, red band on top, white rim
+      g.beginPath(); g.moveTo(1.5, 2.5); g.quadraticCurveTo(w / 2, 0.5, w - 1.5, 2.5); g.lineTo(w - 1.5, 11);
+      g.quadraticCurveTo(w - 3, 19, w / 2, h - 1); g.quadraticCurveTo(3, 19, 1.5, 11); g.closePath();
+      g.save(); g.clip();
+      g.fillStyle = '#1f4e9c'; g.fillRect(0, 0, w, h); g.fillStyle = '#c8102e'; g.fillRect(0, 0, w, 7);
+      g.restore();
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1.3; g.stroke();
+    } else if (kind === 'US') {                          // US route: white shield, black rim
+      g.beginPath(); g.moveTo(2, 2); g.lineTo(w * 0.3, 2); g.quadraticCurveTo(w / 2, 4.5, w * 0.7, 2); g.lineTo(w - 2, 2);
+      g.lineTo(w - 2, 10); g.quadraticCurveTo(w - 2, 17, w / 2, h - 1.5); g.quadraticCurveTo(2, 17, 2, 10); g.closePath();
+      g.fillStyle = '#ffffff'; g.fill(); g.strokeStyle = '#111111'; g.lineWidth = 1.4; g.stroke();
+    } else if (kind === 'CR') {                          // county road: blue pentagon, yellow rim
+      g.beginPath(); g.moveTo(1.5, 1.5); g.lineTo(w - 1.5, 1.5); g.lineTo(w - 1.5, 13); g.lineTo(w / 2, h - 1.5); g.lineTo(1.5, 13); g.closePath();
+      g.fillStyle = '#1f4e9c'; g.fill(); g.strokeStyle = '#f6c700'; g.lineWidth = 1.2; g.stroke();
+    } else {                                             // State Road and anything else: white square, black rim
+      g.beginPath(); if (g.roundRect) g.roundRect(1.5, 1.5, w - 3, h - 3, 3); else g.rect(1.5, 1.5, w - 3, h - 3);
+      g.fillStyle = '#ffffff'; g.fill(); g.strokeStyle = '#111111'; g.lineWidth = 1.4; g.stroke();
+    }
+    return { width: w * r, height: h * r, data: g.getImageData(0, 0, w * r, h * r).data };
+  }
 
   function zoomed(stops) { return ['interpolate', ['exponential', 1.6], ['zoom']].concat(stops); }
 
@@ -144,16 +178,23 @@
           { id: 'boundary', type: 'line', source: 'ogm', 'source-layer': 'boundary',
             paint: { 'line-color': '#9e7cb5', 'line-width': 1.5, 'line-dasharray': [4, 2] } },
           { id: 'gtadb', type: 'raster', source: 'gtadb', layout: { visibility: 'none' } },
+          // street names: main roads from zoom 12, the rest from 14
+          { id: 'road-label-major', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 12,
+            filter: ['all', ['has', 'name'], ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], true, false]],
+            layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': zoomed([12, 10, 18, 14]) },
+            paint: { 'text-color': '#333333', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
           { id: 'road-label', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 14,
-            filter: ['has', 'name'],
+            filter: ['all', ['has', 'name'], ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], false, true]],
             layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': zoomed([14, 10, 18, 14]) },
             paint: { 'text-color': '#333333', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
-          // route numbers ("I 97", "US 1;SR 5"): in the colour of their shield, upright, along the road
-          { id: 'road-ref', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 11, filter: ['has', 'ref'],
-            layout: { 'symbol-placement': 'line', 'symbol-spacing': 350, 'text-rotation-alignment': 'viewport', 'text-pitch-alignment': 'viewport',
-              'text-field': ['get', 'ref'], 'text-font': FONT, 'text-size': 11, 'text-letter-spacing': 0.03 },
-            paint: { 'text-color': '#ffffff', 'text-halo-width': 3,
-              'text-halo-color': ['match', ['slice', ['get', 'ref'], 0, 2], 'I ', '#1f4e9c', 'US', '#333333', 'CR', '#2a5d8f', '#6b6b6b'] } },
+          // route shields ("I 97", "US 1;SR 5": the first route), drawn by drawShield()
+          { id: 'road-shield', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 11, filter: ['has', 'ref'],
+            layout: { 'symbol-placement': 'line', 'symbol-spacing': 400, 'icon-rotation-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
+              'icon-pitch-alignment': 'viewport', 'text-pitch-alignment': 'viewport',
+              'icon-image': ['concat', 'shield-', SHIELD_KIND, '-', ['to-string', ['max', 1, ['min', 3, ['length', SHIELD_NUM]]]]],
+              'text-field': SHIELD_NUM, 'text-font': FONT_BOLD, 'text-size': 10,
+              'text-offset': ['match', SHIELD_KIND, 'I', ['literal', [0, 0.25]], 'SR', ['literal', [0, 0.1]], ['literal', [0, 0]]] },
+            paint: { 'text-color': ['match', SHIELD_KIND, 'I', '#ffffff', 'CR', '#f6c700', '#111111'] } },
           { id: 'water-label', type: 'symbol', source: 'ogm', 'source-layer': 'waterway', minzoom: 13, filter: ['has', 'name'],
             layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12 },
             paint: { 'text-color': '#2a6f97', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } },
@@ -207,6 +248,10 @@
       hash: view ? 'map' : false              // the home page keeps its place in the address, as on openstreetmap.org
     });
     map.touchZoomRotate.disableRotation();
+    map.on('styleimagemissing', function (e) {
+      var img = drawShield(e.id);
+      if (img && !map.hasImage(e.id)) map.addImage(e.id, img, { pixelRatio: 2 });
+    });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
