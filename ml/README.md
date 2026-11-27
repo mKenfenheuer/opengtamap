@@ -138,6 +138,9 @@ map at 1 m per pixel, thins each to its centre line and builds a graph with
 shared switch nodes (skimage, sknw), cuts spurs under 20 m, drops pieces
 under 60 m, smooths the lines and replaces the railways of the first
 vectorised import, which had hooks and false links at switches.
+`rail_crossings.py DB OUT.osc` then puts a railway=level_crossing node into
+track and road where they cross at grade (motorways excepted) and lifts the
+elevated Metrorail and Metromover onto layer 1.
 
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.
