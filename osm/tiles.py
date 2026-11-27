@@ -158,12 +158,17 @@ class Tiles:
         self.terrain = Terrain(terrain_dir)
         self.cache = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
+        # the cache starts afresh when the layers change or new terrain files arrive
+        sig = str(SCHEMA)
+        for fn in ('contours.geojson', 'depth.geojson'):
+            f = os.path.join(terrain_dir, fn)
+            if os.path.exists(f): sig += f' {fn}:{os.path.getsize(f)}:{int(os.path.getmtime(f))}'
         stamp = os.path.join(cache_dir, 'schema')
-        if not os.path.exists(stamp) or open(stamp).read().strip() != str(SCHEMA):
+        if not os.path.exists(stamp) or open(stamp).read().strip() != sig:
             import shutil
             for d in os.listdir(cache_dir):
                 if d.isdigit(): shutil.rmtree(os.path.join(cache_dir, d), ignore_errors=True)
-            open(stamp, 'w').write(str(SCHEMA))
+            open(stamp, 'w').write(sig)
         self.local = threading.local()
         self.land_lock = threading.Lock()
         self.land = None; self.land_sig = None; self.land_checked = 0; self.land_tree = None
