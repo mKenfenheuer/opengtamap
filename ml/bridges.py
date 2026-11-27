@@ -45,6 +45,50 @@ def merge(iv):
     return out
 
 
+def split(ways, spans, on_tags, nid=-1, wid=-1):
+    """Cut each way at the ends of its spans ([from, to] metres along it, merged
+    already) and give the pieces on a span on_tags (a dict, or a function of
+    the span and the way's tags). ways: id -> {'v', 't', 'ids', 'xy'}.
+    Returns the osmChange lines: new nodes, new ways, modified ways, and the
+    number of pieces on a span."""
+    tag = lambda t: ''.join(f'<tag k={quoteattr(k)} v={quoteattr(str(v))}/>' for k, v in t.items())
+    new_nodes, new_ways, mods = [], [], []
+    n_bridges = 0
+    for w, iv in spans.items():
+        d = ways[w]; ln = LineString(d['xy'])
+        iv = [x for x in iv if x[1] - x[0] >= MIN_OVER]
+        if not iv: continue
+        cum = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(np.array(d['xy']), axis=0).T))])
+        cuts = sorted({round(x, 3) for ab in iv for x in ab[:2] if 0 < x < ln.length})
+        pts = [(s, n, xy) for s, n, xy in zip(cum, d['ids'], d['xy'])]
+        cut_nodes = {}
+        for c in cuts:
+            j = int(np.argmin(np.abs(cum - c)))
+            if abs(cum[j] - c) <= SNAP: cut_nodes[c] = (cum[j], d['ids'][j], None)
+            else:
+                p = ln.interpolate(c)
+                new_nodes.append(f'<node id="{nid}" version="0" lat="{p.y / M:.9f}" lon="{p.x / M:.9f}"/>')
+                cut_nodes[c] = (c, nid, (p.x, p.y)); nid -= 1
+        seq = sorted(pts + [v for v in cut_nodes.values() if v[2] is not None], key=lambda x: x[0])
+        bounds = [0.0] + [cut_nodes[c][0] for c in cuts] + [ln.length]
+        pieces = []
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):
+            ids = [n for s, n, _ in seq if b0 - 1e-6 <= s <= b1 + 1e-6]
+            ids = [n for i, n in enumerate(ids) if i == 0 or n != ids[i - 1]]
+            if len(ids) < 2: continue
+            mid = (b0 + b1) / 2
+            on = next((x for x in iv if x[0] <= mid <= x[1]), None)
+            pieces.append((ids, on))
+        if not any(on for _, on in pieces): continue
+        for k, (ids, on) in enumerate(pieces):
+            t = dict(d['t'])
+            if on: t.update(on_tags(on, d['t']) if callable(on_tags) else on_tags); n_bridges += 1
+            body = ''.join(f'<nd ref="{n}"/>' for n in ids) + tag(t)
+            if k == 0: mods.append(f'<way id="{w}" version="{d["v"]}">' + body + '</way>')
+            else: new_ways.append(f'<way id="{wid}" version="0">' + body + '</way>'); wid -= 1
+    return new_nodes, new_ways, mods, n_bridges
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('db'); ap.add_argument('out')
@@ -111,43 +155,7 @@ def main():
             s = ln.project(p)
             spans[w].append([max(s - PASS, 0), min(s + PASS, ln.length)]); n_pass += 1
 
-    tag = lambda t: ''.join(f'<tag k={quoteattr(k)} v={quoteattr(str(v))}/>' for k, v in t.items())
-    new_nodes, new_ways, mods = [], [], []
-    nid, wid = -1, -1
-    n_bridges = 0
-    for w, iv in spans.items():
-        d = ways[w]; ln = LineString(d['xy'])
-        iv = [x for x in merge(iv) if x[1] - x[0] >= MIN_OVER]
-        if not iv: continue
-        cum = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(np.array(d['xy']), axis=0).T))])
-        # the cut points along the way, as (position, node id or None)
-        cuts = sorted({round(x, 3) for ab in iv for x in ab if 0 < x < ln.length})
-        pts = [(s, n, xy) for s, n, xy in zip(cum, d['ids'], d['xy'])]
-        cut_nodes = {}
-        for c in cuts:
-            j = int(np.argmin(np.abs(cum - c)))
-            if abs(cum[j] - c) <= SNAP: cut_nodes[c] = (cum[j], d['ids'][j], None)
-            else:
-                p = ln.interpolate(c)
-                new_nodes.append(f'<node id="{nid}" version="0" lat="{p.y / M:.9f}" lon="{p.x / M:.9f}"/>')
-                cut_nodes[c] = (c, nid, (p.x, p.y)); nid -= 1
-        seq = sorted(pts + [v for v in cut_nodes.values() if v[2] is not None], key=lambda x: x[0])
-        bounds = [0.0] + [cut_nodes[c][0] for c in cuts] + [ln.length]
-        pieces = []
-        for b0, b1 in zip(bounds[:-1], bounds[1:]):
-            ids = [n for s, n, _ in seq if b0 - 1e-6 <= s <= b1 + 1e-6]
-            ids = [n for i, n in enumerate(ids) if i == 0 or n != ids[i - 1]]
-            if len(ids) < 2: continue
-            mid = (b0 + b1) / 2
-            on = any(x0 <= mid <= x1 for x0, x1 in iv)
-            pieces.append((ids, on))
-        if len(pieces) < 1 or not any(on for _, on in pieces): continue
-        for k, (ids, on) in enumerate(pieces):
-            t = dict(d['t'])
-            if on: t.update(bridge='yes', layer='1'); n_bridges += 1
-            body = ''.join(f'<nd ref="{n}"/>' for n in ids) + tag(t)
-            if k == 0: mods.append(f'<way id="{w}" version="{d["v"]}">' + body + '</way>')
-            else: new_ways.append(f'<way id="{wid}" version="0">' + body + '</way>'); wid -= 1
+    new_nodes, new_ways, mods, n_bridges = split(ways, {w: merge(iv) for w, iv in spans.items()}, {'bridge': 'yes', 'layer': '1'})
     with open(a.out, 'w', encoding='utf-8') as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n<osmChange version="0.6" generator="OpenGTAMap ml/bridges.py">\n<create>\n')
         f.write('\n'.join(new_nodes + new_ways)); f.write('\n</create>\n<modify>\n'); f.write('\n'.join(mods))

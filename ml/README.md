@@ -153,7 +153,41 @@ such a ring (built-up ground), it stays.
 
 `bridges.py DB OUT.osc` splits roads and railways where they run over water
 (lakes, canals, the sea), and motorways where they cross other roads or
-railways, and tags those pieces bridge=yes, layer=1.
+railways, and tags those pieces bridge=yes, layer=1. `overpasses.py DB
+OUT.osc` decides, where two motorways cross, which one the game's map shows
+on top (it runs through unbroken) and lifts it onto the layer above the
+other.
+
+## Street names and route numbers
+
+`yanis_labels.py DATA_DIR OUT.json` reads every label of the Yanis map with
+OCR (RapidOCR, `pip install rapidocr onnxruntime`), and the route shields
+apart: Interstate (blue with a red band), US (a shield), State Road (a
+square with Florida in it), County Road (a blue pentagon).
+`yanis_names.py DB LABELS.json OUT.osc --shields SHIELDS.json` puts a street
+label on the road under it and along the straight continuation of that road
+(up to 450 m from the label), and a shield's number on its road and, for a
+motorway, the opposite carriageway (up to 2 km, other roads 1 km). OCR slips
+("CatalanBlvd", "SW-7th-Ave") are evened out.
+
+## Road classes
+
+`road_network.py DB DATA_DIR OUT.osc` gives roads the class their place in
+the network asks for: narrow cream connectors between motorways and grey
+exits and entries become motorway_link (pointing the way traffic flows),
+lines the model drew on a motorway's median go, the streets that the
+fastest routes between 300 points across the map use most become primary,
+secondary and tertiary, and numbered routes at least primary (US),
+secondary (State Road) or tertiary (County Road). Classes only go up.
+
+## What to check first
+
+`review_score.py DB DATA_DIR OUT.json` scores every unchecked element by how
+well the game's map agrees with it (road colour under a road, building
+colour under a footprint, and so on). The server reads the file
+(`review_score.json` next to the database): the editor's *Least sure* goes
+to the element nearby that scores lowest, *Confirm sure ones* checks all in
+view that score 0.9 or more. Run it again after each import.
 
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.

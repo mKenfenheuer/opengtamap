@@ -148,6 +148,12 @@
             filter: ['has', 'name'],
             layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': zoomed([14, 10, 18, 14]) },
             paint: { 'text-color': '#333333', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
+          // route numbers ("I 97", "US 1;SR 5"): in the colour of their shield, upright, along the road
+          { id: 'road-ref', type: 'symbol', source: 'ogm', 'source-layer': 'road', minzoom: 11, filter: ['has', 'ref'],
+            layout: { 'symbol-placement': 'line', 'symbol-spacing': 350, 'text-rotation-alignment': 'viewport', 'text-pitch-alignment': 'viewport',
+              'text-field': ['get', 'ref'], 'text-font': FONT, 'text-size': 11, 'text-letter-spacing': 0.03 },
+            paint: { 'text-color': '#ffffff', 'text-halo-width': 3,
+              'text-halo-color': ['match', ['slice', ['get', 'ref'], 0, 2], 'I ', '#1f4e9c', 'US', '#333333', 'CR', '#2a5d8f', '#6b6b6b'] } },
           { id: 'water-label', type: 'symbol', source: 'ogm', 'source-layer': 'waterway', minzoom: 13, filter: ['has', 'name'],
             layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12 },
             paint: { 'text-color': '#2a6f97', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } },

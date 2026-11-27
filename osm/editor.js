@@ -119,6 +119,8 @@
   var reviewBtn = document.getElementById('lm-review');
   var nextBtn = document.getElementById('lm-next');
   var checkedBtn = document.getElementById('lm-checked');
+  var doubtBtn = document.getElementById('lm-doubt');
+  var sureBtn = document.getElementById('lm-sure');
   var checkedHere = [];                     // ids marked checked in this browser, not necessarily saved yet
 
   var highlight = true;
@@ -181,23 +183,60 @@
     updateChecked();
   }
 
-  function nextUnchecked() {
+  var seenHere = [];                         // skipped with "Least sure": not offered again in this browser
+  function nextUnchecked(order) {
     var c = context.map().center();            // [lon, lat]
-    var skip = checkedHere.concat(context.selectedIDs().filter(function (id) { return id[0] === 'w' || id[0] === 'r'; }));
+    var btn = order === 'doubt' ? doubtBtn : nextBtn;
+    var skip = checkedHere.concat(seenHere, context.selectedIDs().filter(function (id) { return id[0] === 'w' || id[0] === 'r'; }));
     // what is checked here but not saved yet still carries the tag on the server
-    var url = '/review/next?lat=' + c[1].toFixed(7) + '&lon=' + c[0].toFixed(7) + '&exclude=' + encodeURIComponent(skip.slice(-1500).join(','));
-    nextBtn.disabled = true;
+    var url = '/review/next?lat=' + c[1].toFixed(7) + '&lon=' + c[0].toFixed(7) + (order === 'doubt' ? '&order=doubt' : '') +
+      '&exclude=' + encodeURIComponent(skip.slice(-1500).join(','));
+    btn.disabled = true;
     fetch(url).then(function (r) { return r.json(); }).then(function (res) {
-      nextBtn.disabled = false;
+      btn.disabled = false;
       if (!res.next) { say('Nothing left to check. Thank you.'); return; }
       nextBtn.textContent = 'Next unchecked (' + res.total.toLocaleString('en') + ')';
       if (!highlight) setHighlight(true);
-      context.zoomToEntity(res.next.type[0] + res.next.id);
-    }).catch(function (e) { nextBtn.disabled = false; say('Could not ask the server: ' + e.message); });
+      var id = res.next.type[0] + res.next.id;
+      if (order === 'doubt') {
+        seenHere.push(id);
+        if (res.next.score !== null && res.next.score !== undefined)
+          say('The game map agrees with this one to ' + Math.round(res.next.score * 100) + ' %.');
+      }
+      context.zoomToEntity(id);
+    }).catch(function (e) { btn.disabled = false; say('Could not ask the server: ' + e.message); });
+  }
+
+  // what the game map confirms (ml/review_score.py: 0.9 or more): checked in one step, the mapper still saves
+  function confirmSure() {
+    if (context.map().zoom() < 16) { say('Zoom in to 16 or closer first: only what you can see is confirmed.'); return; }
+    var e = context.map().extent();            // [[minlon, minlat], [maxlon, maxlat]]
+    var box = [e[0][0], e[0][1], e[1][0], e[1][1]].map(function (v) { return v.toFixed(6); }).join(',');
+    sureBtn.disabled = true;
+    fetch('/review/sure?bbox=' + box).then(function (r) { return r.json(); }).then(function (res) {
+      sureBtn.disabled = false;
+      var g = context.graph();
+      var ids = (res.sure || []).filter(function (id) { var x = g.hasEntity(id); return x && x.tags[REVIEW]; });
+      if (!ids.length) { say('Nothing in view the game map confirms well enough.'); return; }
+      if (!window.confirm('Mark ' + ids.length + ' features in view as checked? The game map agrees with each to ' +
+          Math.round(res.min * 100) + ' % or more. Look over them before you save.')) return;
+      context.perform(function (gr) {
+        ids.forEach(function (id) {
+          var x = gr.entity(id), t = Object.assign({}, x.tags);
+          delete t[REVIEW];
+          gr = gr.replace(x.update({ tags: t }));
+        });
+        return gr;
+      }, 'Marked ' + ids.length + ' features the game map confirms as checked.');
+      ids.forEach(function (id) { if (checkedHere.indexOf(id) === -1) checkedHere.push(id); });
+      say(ids.length + ' features checked. Save to keep it (undo with Ctrl+Z).');
+    }).catch(function (err) { sureBtn.disabled = false; say('Could not ask the server: ' + err.message); });
   }
 
   checkedBtn.addEventListener('click', markChecked);
-  nextBtn.addEventListener('click', nextUnchecked);
+  nextBtn.addEventListener('click', function () { nextUnchecked('near'); });
+  doubtBtn.addEventListener('click', function () { nextUnchecked('doubt'); });
+  sureBtn.addEventListener('click', confirmSure);
   setHighlight(highlight);
   updateChecked();
 
@@ -209,7 +248,8 @@
     var k = (e.key || '').toUpperCase();
     if (k === 'U') { e.preventDefault(); unionAreas(); }
     else if (k === 'K') { e.preventDefault(); markChecked(); }
-    else if (k === 'J') { e.preventDefault(); nextUnchecked(); }
+    else if (k === 'J') { e.preventDefault(); nextUnchecked('near'); }
+    else if (k === 'L') { e.preventDefault(); nextUnchecked('doubt'); }
   });
   updateButton();
 })();

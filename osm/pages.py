@@ -75,7 +75,9 @@ def progress_card(pr):
     <div class="bar big"><i style="width:{pct(pr["checked"], pr["total"]):.1f}%"></i></div>
     <ul class="kinds">{rows}</ul>
     <p class="muted">Switch on <i>Unchecked</i> on the map to see them. In the editor, <i>Next unchecked</i>
-    (Shift+J) goes to the nearest one; fix it if needed, then <i>Checked</i> (Shift+K) and save.</p>
+    (Shift+J) goes to the nearest one, <i>Least sure</i> (Shift+L) to the one nearby the game's map agrees with
+    least; fix it if needed, then <i>Checked</i> (Shift+K) and save. <i>Confirm sure ones</i> checks everything
+    in view the game's map confirms, in one step.</p>
   </section>'''
 
 
@@ -315,6 +317,8 @@ def edit_page(user, csrf, token):
 <div id="lm-tools">
   <button id="lm-review" type="button" title="Highlight what the OpenGTAMap models drew that no mapper has checked yet">Unchecked</button>
   <button id="lm-next" type="button" title="Go to the nearest unchecked element (Shift+J)">Next unchecked</button>
+  <button id="lm-doubt" type="button" title="Go to the unchecked element nearby the game map agrees with least (Shift+L)">Least sure</button>
+  <button id="lm-sure" type="button" title="Mark everything in view the game map confirms (90 % or more) as checked, in one step you still save">Confirm sure ones</button>
   <button id="lm-checked" type="button" title="The selection is right: remove ogm:review from it (Shift+K)">Checked</button>
   <button id="lm-union" type="button" title="Merge the selected touching areas into one (Shift+U)">Union areas</button>
   <span id="lm-msg" role="status"></span>

@@ -217,8 +217,15 @@ class Handler(BaseHTTPRequestHandler):
                 try: lat, lon = float(q['lat'][0]), float(q['lon'][0])
                 except (KeyError, ValueError): return self.send(400, 'lat and lon are required', 'text/plain')
                 exclude = [x for x in q.get('exclude', [''])[0].split(',') if re.fullmatch(r'[wr]\d+', x)][:2000]
-                with LOCK: found = api.review_next(lat, lon, exclude); left = api.review_count()['total']
+                order = 'doubt' if q.get('order', [''])[0] == 'doubt' else 'near'
+                with LOCK: found = api.review_next(lat, lon, exclude, order); left = api.review_count()['total']
                 return self.send(200, {'next': found, 'total': left})
+            if p == '/review/sure':
+                try: box = [float(v) for v in q['bbox'][0].split(',')]
+                except (KeyError, ValueError): return self.send(400, 'bbox=minlon,minlat,maxlon,maxlat is required', 'text/plain')
+                if len(box) != 4 or box[2] - box[0] > 0.05 or box[3] - box[1] > 0.05:
+                    return self.send(400, 'bbox: four numbers, at most 0.05 degrees across', 'text/plain')
+                with LOCK: return self.send(200, {'sure': api.review_sure(*box), 'min': api.SURE})
             if p.startswith('/vt/'):
                 m = re.fullmatch(r'/vt/(\d+)/(\d+)/(\d+)\.pbf', p)
                 data = MAP.get(*map(int, m.groups())) if m else None
@@ -618,6 +625,7 @@ if __name__ == '__main__':
     if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
     DB = osmdb.connect(a.db)
     api.DB = DB
+    api.SCORES_PATH = os.environ.get('OGM_REVIEW_SCORES') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'review_score.json')
     MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'),
                       os.environ.get('OGM_TERRAIN') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'terrain'))
     # render the whole map ahead, so no visitor waits for a cold cache after a

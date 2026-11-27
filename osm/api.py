@@ -380,46 +380,98 @@ def review_kind(t):
 
 
 def review_progress():
-    """How much of what the models drew mappers have checked: per kind, how many
-    elements came in with ogm:review (their first version carried it) and how
-    many still carry it. Checked = came in - still unchecked (removed or
-    deleted by a mapper). Counted at most once a minute."""
+    """How much of what the models drew mappers have checked, per kind. Left:
+    elements that still carry ogm:review. Checked: elements whose tag a mapper
+    removed, or that a mapper deleted, while they carried it (what an import
+    removed, or split off as a new piece, counts for neither). Total = left +
+    checked. Counted at most once a minute."""
     import time
+    from collections import defaultdict
     if _progress['data'] and time.time() - _progress['at'] < 60: return _progress['data']
-    total = {k: 0 for k, _ in REVIEW_KINDS}; left = dict(total)
+    imports = {i for (i,) in DB.execute("SELECT id FROM users WHERE display_name = 'OpenGTAMap import'")}
+    by = dict(DB.execute('SELECT id, user_id FROM changesets'))
+    left = {k: 0 for k, _ in REVIEW_KINDS}; checked = dict(left)
     for table, hist in (('ways', 'way_history'), ('relations', 'relation_history')):
         for (t,) in DB.execute(f'SELECT tags FROM {table} WHERE visible = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
             left[review_kind(json.loads(t))] += 1
-        for (t,) in DB.execute(f'SELECT tags FROM {table} WHERE version = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
-            total[review_kind(json.loads(t))] += 1
-        for (t,) in DB.execute(f'SELECT tags FROM {hist} WHERE version = 1 AND tags LIKE ?', (REVIEW_LIKE,)):
-            total[review_kind(json.loads(t))] += 1
-    kinds = [{'kind': k, 'label': label, 'total': total[k], 'left': left[k], 'checked': max(total[k] - left[k], 0)} for k, label in REVIEW_KINDS]
+        ever = {i for (i,) in DB.execute(f'SELECT id FROM {hist} WHERE tags LIKE ?', (REVIEW_LIKE,))}
+        versions = defaultdict(list)
+        for q in (f'SELECT id, version, visible, tags, changeset FROM {hist}', f'SELECT id, version, visible, tags, changeset FROM {table}'):
+            for i, v, vis, t, cs in DB.execute(q):
+                if i in ever: versions[i].append((v, vis, t, cs))
+        for i, vs in versions.items():
+            vs.sort()
+            for (_, vis0, t0, _), (_, vis1, t1, cs1) in zip(vs, vs[1:]):
+                was = vis0 and t0 and '"ogm:review": ' in t0
+                now = vis1 and t1 and '"ogm:review": ' in t1
+                if was and not now and by.get(cs1) not in imports:
+                    checked[review_kind(json.loads(t0))] += 1
+                    break
+    kinds = [{'kind': k, 'label': label, 'total': left[k] + checked[k], 'left': left[k], 'checked': checked[k]} for k, label in REVIEW_KINDS]
     T = sum(k['total'] for k in kinds); L = sum(k['left'] for k in kinds)
-    data = {'total': T, 'left': L, 'checked': max(T - L, 0), 'kinds': kinds}
+    data = {'total': T, 'left': L, 'checked': T - L, 'kinds': kinds}
     _progress.update(at=time.time(), data=data)
     return data
 
 
-def review_next(lat, lon, exclude=()):
+# how sure each unchecked element is (ml/review_score.py): {"w12": [score, kind]}
+SCORES_PATH = None
+_scores = {'mtime': None, 'data': {}}
+SURE = 0.9
+
+
+def review_scores():
+    """The scores file, read again when it changes."""
+    import os
+    try: m = os.path.getmtime(SCORES_PATH) if SCORES_PATH else None
+    except OSError: m = None
+    if m != _scores['mtime']:
+        try: _scores['data'] = json.load(open(SCORES_PATH)) if m else {}
+        except (OSError, ValueError): _scores['data'] = {}
+        _scores['mtime'] = m
+    return _scores['data']
+
+
+def review_next(lat, lon, exclude=(), order='near'):
     """The unchecked way or relation whose middle lies nearest to lat/lon,
-    leaving out the ids in exclude ('w12', 'r3')."""
+    leaving out the ids in exclude ('w12', 'r3'). With order='doubt' the
+    least sure one (ml/review_score.py) within about 2 km instead, nearest
+    first among equals; further out only if nothing is left there."""
     ex = set(exclude)
-    d = 0.002                                       # about 220 m, then 4 times wider each round
+    scores = review_scores() if order == 'doubt' else {}
+    d = 0.02 if scores else 0.002                    # about 2.2 km / 220 m, then 4 times wider each round
     while True:
         best = None
         for kind, table in (('way', 'way_box'), ('relation', 'relation_box')):
             for i, a, b, c, e in DB.execute(f'''SELECT x.id, b.minlat, b.maxlat, b.minlon, b.maxlon FROM {table} b JOIN {kind}s x ON x.id = b.id
                                               WHERE b.maxlat >= ? AND b.minlat <= ? AND b.maxlon >= ? AND b.minlon <= ?
                                               AND x.visible = 1 AND x.tags LIKE ?''', (lat - d, lat + d, lon - d, lon + d, REVIEW_LIKE)):
-                if kind[0] + str(i) in ex: continue
+                key = kind[0] + str(i)
+                if key in ex: continue
                 clat, clon = (a + b) / 2, (c + e) / 2
                 dist = ((clat - lat) ** 2 + (clon - lon) ** 2) ** 0.5
-                if best is None or dist < best[0]: best = (dist, kind, i, clat, clon)
-        if best and (best[0] <= d or d > 1): break
+                rank = (round(scores.get(key, [0.5])[0], 2), dist) if scores else (dist,)
+                if best is None or rank < best[0]: best = (rank, kind, i, clat, clon, dist)
+        if best and (best[5] <= d or d > 1): break
         if d > 1: return None
         d *= 4
-    return {'type': best[1], 'id': best[2], 'lat': best[3], 'lon': best[4]}
+    out = {'type': best[1], 'id': best[2], 'lat': best[3], 'lon': best[4]}
+    if scores: out['score'] = scores.get(best[1][0] + str(best[2]), [None])[0]
+    return out
+
+
+def review_sure(minlon, minlat, maxlon, maxlat, limit=2000):
+    """The unchecked ways and relations within the box that score SURE or more."""
+    scores = review_scores()
+    out = []
+    for kind, table in (('way', 'way_box'), ('relation', 'relation_box')):
+        for (i,) in DB.execute(f'''SELECT x.id FROM {table} b JOIN {kind}s x ON x.id = b.id
+                                   WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ?
+                                   AND x.visible = 1 AND x.tags LIKE ?''', (minlat, maxlat, minlon, maxlon, REVIEW_LIKE)):
+            key = kind[0] + str(i)
+            if scores.get(key, [0])[0] >= SURE: out.append(key)
+            if len(out) >= limit: return out
+    return out
 
 
 # ---------- geometry for the website ----------

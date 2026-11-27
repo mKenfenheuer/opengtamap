@@ -7,13 +7,13 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
 }
 #lm-union[disabled], #lm-checked[disabled] { display: none; }
-#lm-review, #lm-next, #lm-checked {
+#lm-review, #lm-next, #lm-doubt, #lm-sure, #lm-checked {
   padding: 6px 12px; border: 0; border-radius: 4px; background: #fff; color: #333; cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
 }
 #lm-review.on { background: #d81bd0; color: #fff; }
 #lm-checked { background: #2e9e4f; color: #fff; }
-#lm-next[disabled] { opacity: .6; cursor: wait; }
+#lm-next[disabled], #lm-doubt[disabled], #lm-sure[disabled] { opacity: .6; cursor: wait; }
 /* what the models drew and nobody has checked yet: a magenta glow (iD's shadow path) */
 body.ogm-review-on .ideditor path.shadow.ogm-review:not(.selected):not(.hover):not(.related) {
   stroke: #d81bd0; stroke-opacity: 0.35;
