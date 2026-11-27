@@ -31,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 7                       # bump when the layers change: the cache starts afresh
+SCHEMA = 8                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -441,6 +441,7 @@ class Tiles:
                 layers['peak'].append({'geometry': p, 'properties': props})
             return
         if z < 15: return
+        if t.get('railway') in ('level_crossing', 'crossing', 'switch', 'buffer_stop', 'milestone', 'signal'): return   # parts of the track, not places
         cls = next((t[k] for k in POI_KEYS if k in t), None)
         if cls or t.get('name'):
             layers['poi'].append({'geometry': p, 'properties': name_props(t, {'class': cls or 'other'})})
