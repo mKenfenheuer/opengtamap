@@ -367,13 +367,14 @@ def review_count():
     return {'ways': w, 'relations': r, 'total': w + r}
 
 
-REVIEW_KINDS = (('road', 'Roads'), ('building', 'Buildings'), ('water', 'Water'), ('land', 'Land cover'))
+REVIEW_KINDS = (('road', 'Roads'), ('rail', 'Railways'), ('building', 'Buildings'), ('water', 'Water'), ('land', 'Land cover'))
 _progress = {'at': 0, 'data': None}
 
 
 def review_kind(t):
     if t.get('building'): return 'building'
     if t.get('highway') and t.get('area') != 'yes': return 'road'
+    if t.get('railway'): return 'rail'
     if t.get('natural') == 'water': return 'water'
     return 'land'
 

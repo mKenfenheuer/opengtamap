@@ -130,5 +130,14 @@ line, get the name between the outermost landmarks.
 models drew (Douglas-Peucker at 0.75 m): slanted walls lose the steps of
 the pixels, corners stay.
 
+## Railways
+
+`rail_detect.py DB build/ml/height OUT.osc` reads railways (purple),
+Metrorail (magenta, a pair of lines) and Metromover (pink) off the Yanis
+map at 1 m per pixel, thins each to its centre line and builds a graph with
+shared switch nodes (skimage, sknw), cuts spurs under 20 m, drops pieces
+under 60 m, smooths the lines and replaces the railways of the first
+vectorised import, which had hooks and false links at switches.
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.
