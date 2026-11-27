@@ -48,6 +48,7 @@ BRAND = pages.BRAND                    # what iD calls the map instead of OpenSt
 LOCK = threading.RLock()
 DB = None
 MAP = None                             # tiles.Tiles: the vector tiles of the map
+EXPORT_DIR = None                      # osm/export.py --gzip: the nightly downloads
 SESSION_COOKIE, FORM_COOKIE = 'ogm_session', 'ogm_form'
 _locales = {}
 _failed_logins = {}                    # address -> [timestamps]
@@ -231,6 +232,11 @@ class Handler(BaseHTTPRequestHandler):
                 data = MAP.get(*map(int, m.groups())) if m else None
                 if data is None: return self.send(404, 'no tile', 'text/plain')
                 return self.send(200, data, 'application/vnd.mapbox-vector-tile')
+            if p in ('/download/leonida.osm.gz', '/download/leonida.geojson.gz'):
+                f = os.path.join(EXPORT_DIR, p.rsplit('/', 1)[1])
+                if not os.path.isfile(f): return self.send(404, 'no export yet', 'text/plain')
+                return self.send(200, open(f, 'rb').read(), 'application/gzip',
+                                 {'Content-Disposition': f'attachment; filename="{os.path.basename(f)}"', 'Cache-Control': 'public, max-age=3600'})
             if p.startswith('/dem/'):
                 m = re.fullmatch(r'/dem/(\d+)/(\d+)/(\d+)\.png', p)
                 f = m and os.path.join(MAP.terrain_dir, 'dem', *m.groups()[:2], m.group(3) + '.png')
@@ -625,6 +631,8 @@ if __name__ == '__main__':
     if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
     DB = osmdb.connect(a.db)
     api.DB = DB
+    EXPORT_DIR = os.environ.get('OGM_EXPORT') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'export')
+    pages.EXPORT_DIR = EXPORT_DIR
     api.SCORES_PATH = os.environ.get('OGM_REVIEW_SCORES') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'review_score.json')
     MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'),
                       os.environ.get('OGM_TERRAIN') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'terrain'))

@@ -180,6 +180,34 @@ fastest routes between 300 points across the map use most become primary,
 secondary and tertiary, and numbered routes at least primary (US),
 secondary (State Road) or tertiary (County Road). Classes only go up.
 
+## Airports, coast and built-up areas
+
+- `aeroways.py DB DATA_DIR OUT.osc --labels LABELS.json` finds the runways
+  (white bars on the Yanis map, joined across taxiways and labels) and the
+  airport grounds around them, named as GTADB's addresses name them, and
+  removes road bits the road model drew on runways.
+- `coast_share.py DB OUT.osc` clips beaches, scrub and grass along the sea to
+  the coastline, grows them up to it where they stopped short, and lets them
+  run over the coastline's own nodes. Areas with more than a quarter in the
+  sea (mostly small islands whose old coastline is too small) stay as they
+  are, for a mapper to decide.
+- `landuse_built.py DB OUT.osc` draws residential and commercial areas around
+  clusters of buildings, cut along the main roads; large footprints or dense
+  cover make an area commercial.
+
+Real building heights cannot be read from the sources: the official map is a
+flat top view, and GTADB's elevation grid is ground only (inside large
+buildings it lies 0.1 m above the street, in the median). The map keeps its
+standard heights by kind and size.
+
+## Learning from the mappers
+
+`checked_export.py DB OUT.geojson` collects what mappers did with the models'
+work: confirmed, corrected (with the model's geometry beside the mapper's),
+deleted (false detections) and added (missed ones). These are labels from
+GTA's own map; once there are a few hundred, they are the training and test
+regions for the next round.
+
 ## What to check first
 
 `review_score.py DB DATA_DIR OUT.json` scores every unchecked element by how

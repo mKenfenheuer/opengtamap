@@ -3,7 +3,7 @@
 Every value that comes from a user or the database goes through esc().
 Forms carry a CSRF token that server.py checks.
 """
-import html, json, time, urllib.parse
+import html, json, os, time, urllib.parse
 
 import osmdb
 
@@ -280,6 +280,25 @@ def user_page(viewer, csrf, u, changesets, older, stats):
     return layout(u['display_name'], body, viewer, csrf)
 
 
+EXPORT_DIR = None
+
+
+def downloads():
+    """Links to the nightly export (osm/export.py --gzip), with size and date."""
+    import time
+    items = []
+    for name, what in (('leonida.osm.gz', 'OpenStreetMap XML, for osmium, tilemaker, JOSM and the like'),
+                       ('leonida.geojson.gz', 'GeoJSON, every tagged feature, multipolygons assembled')):
+        f = os.path.join(EXPORT_DIR or '', name)
+        if not EXPORT_DIR or not os.path.isfile(f): continue
+        st = os.stat(f)
+        items.append(f'<li><a href="/download/{name}">{name}</a> ({st.st_size / 1e6:.0f} MB, '
+                     f'{time.strftime("%Y-%m-%d", time.gmtime(st.st_mtime))}): {what}</li>')
+    if not items: return '<p>The nightly export is not ready yet.</p>'
+    return ('<p>The whole map, exported every night. Coordinates are in degrees as in the editor; elements the '
+            'models drew and no mapper has checked yet carry <code>ogm:review=model</code>.</p><ul>' + ''.join(items) + '</ul>')
+
+
 def copyright_page(user, csrf):
     return form_page('Copyright and licence', f'''
 <p>{BRAND} is an open, community-made map of Leonida.</p>
@@ -288,6 +307,8 @@ def copyright_page(user, csrf):
 License 1.0</a> (ODbL), as OpenStreetMap's is. You may copy, share and adapt it, as long as you credit
 "© {BRAND} contributors" and share what you build on the database under the same licence.</p>
 <p>By editing the map you agree that your contributions are published under these terms.</p>
+<h2>Download</h2>
+{downloads()}
 <h2>Sources</h2>
 <p>The map started as a vectorisation of the official GTA VI map as published by
 <a href="https://map.gtadb.org">GTADB</a> under the Creative Commons Attribution 4.0 licence

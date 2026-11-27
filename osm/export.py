@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exports the edited map from osm/leonida.db.
 
-    python3 osm/export.py [--db osm/leonida.db] [--out build/osm]
+    python3 osm/export.py [--db osm/leonida.db] [--out build/osm] [--gzip]
 
 Writes two files:
 - leonida.osm: OpenStreetMap XML, the input for the vector tile build
@@ -9,6 +9,9 @@ Writes two files:
 - leonida.geojson: every tagged feature as GeoJSON (points, lines, polygons;
   multipolygon relations assembled), for quick looks and scripts.
 Deleted entities are left out. Safe to run while the editor is running.
+With --gzip both end up compressed (leonida.osm.gz, leonida.geojson.gz),
+each replacing the last one only once it is complete: the server offers
+them for download (/download/, linked on the copyright page).
 """
 import argparse, json, os, sys
 from xml.sax.saxutils import quoteattr
@@ -23,6 +26,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
     ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'osm'))
+    ap.add_argument('--gzip', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     db = osmdb.connect(a.db)
@@ -85,6 +89,12 @@ def main():
     json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{a.out}/leonida.geojson', 'w'))
     print(f'{len(loc)} nodes, {len(ways)} ways, {len(rels)} relations -> {a.out}/leonida.osm')
     print(f'{len(feats)} features -> {a.out}/leonida.geojson')
+    if a.gzip:
+        import gzip, shutil
+        for name in ('leonida.osm', 'leonida.geojson'):
+            src = f'{a.out}/{name}'
+            with open(src, 'rb') as fi, gzip.open(src + '.gz.part', 'wb', compresslevel=6) as fo: shutil.copyfileobj(fi, fo)
+            os.replace(src + '.gz.part', src + '.gz'); os.remove(src)
 
 
 if __name__ == '__main__':
