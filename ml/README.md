@@ -101,5 +101,16 @@ python ml/height_publish.py build/ml/height/model2/height2m.npy build/ml/height/
 rsync -a build/ml/height/model2/terrain/ SERVER:/mnt/opengtamap/data/terrain/
 ```
 
+## Wetlands, fields and industry
+
+`yanis_areas.py DB build/ml/height OUT.osc` reads three kinds the official
+map does not tell apart from the Yanis V18 community map (traced on the
+official map, so it lies on it): wetlands and industrial areas by their
+legend colours, farm fields by the density of their stripes. The masks are
+closed over roads and labels, freed of pieces under 2,000 m^2, smoothed and
+cut to the land. Unchecked scrub and grass lying 60 % or more inside a
+wetland or field takes its kind; the rest becomes new polygons, tagged
+ogm:review=model.
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.

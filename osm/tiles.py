@@ -31,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 5                       # bump when the layers change: the cache starts afresh
+SCHEMA = 6                       # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -366,6 +366,8 @@ class Tiles:
             p = Point(merc([(lon, lat)])[0])
             self.point(t, p, z, layers)
 
+        # large areas first, so the smaller ones on top of them stay visible (as on openstreetmap.org)
+        layers['landuse'].sort(key=lambda f: -f['geometry'].area)
         payload = [{'name': k, 'features': v} for k, v in layers.items() if v]
         return mapbox_vector_tile.encode(payload, default_options={
             'quantize_bounds': bm, 'extents': EXTENT, 'y_coord_down': False,
