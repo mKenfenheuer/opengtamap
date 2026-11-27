@@ -99,7 +99,7 @@ RAIL = {'rail': 'rail', 'light_rail': 'transit', 'subway': 'transit', 'tram': 't
 POI_KEYS = ('amenity', 'shop', 'tourism', 'leisure', 'historic', 'man_made', 'office', 'craft', 'sport', 'aeroway',
             'railway', 'public_transport', 'emergency', 'healthcare', 'natural')
 PLACE_RANK = {'city': 1, 'town': 2, 'suburb': 3, 'village': 4, 'quarter': 4, 'neighbourhood': 5, 'hamlet': 5,
-              'island': 3, 'islet': 5, 'locality': 6, 'square': 6, 'county': 0, 'state': 0, 'region': 0}
+              'island': 3, 'islet': 5, 'locality': 6, 'square': 6, 'county': 3, 'state': 0, 'region': 0}
 PLACE_MINZOOM = {0: 10, 1: 10, 2: 11, 3: 12, 4: 13, 5: 14, 6: 15}
 NOT_AREA = {'coastline', 'tree_row', 'cliff', 'ridge', 'arete'}
 

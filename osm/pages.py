@@ -290,7 +290,14 @@ License 1.0</a> (ODbL), as OpenStreetMap's is. You may copy, share and adapt it,
 <p>The map started as a vectorisation of the official GTA VI map as published by
 <a href="https://map.gtadb.org">GTADB</a> under the Creative Commons Attribution 4.0 licence
 ("GTA VI Map Tiles (CC BY 4.0) — https://map.gtadb.org"), which is also the background in the editor.
-Everything since was added by the people listed in the <a href="/history">history</a>.</p>
+Roads, buildings and land cover were then read off that map by OpenGTAMap's own models.</p>
+<ul>
+<li>Place names, districts and points of interest: GTADB's landmark list (CC BY 4.0, gtadb.org and all contributors).</li>
+<li>Relief, contour lines and sea depth: GTADB's elevation grid of Leonida.</li>
+<li>Wetlands, fields and industrial areas, and a model input for the relief: the Yanis GTA VI Community Map
+(V18), as published on GTADB.</li>
+</ul>
+<p>Everything since was added by the people listed in the <a href="/history">history</a>.</p>
 <h2>Software</h2>
 <p>The site's code is free software under the GNU General Public License, version 2. The editor is
 <a href="https://github.com/openstreetmap/iD">iD</a> (ISC licence), the editor of OpenStreetMap; the maps

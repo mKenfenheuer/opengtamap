@@ -112,5 +112,13 @@ cut to the land. Unchecked scrub and grass lying 60 % or more inside a
 wetland or field takes its kind; the rest becomes new polygons, tagged
 ogm:review=model.
 
+## Names
+
+`gtadb_places.py DB OUT.osc` turns GTADB's landmark list (in-game names
+"Name, Neighbourhood, Town" at in-game positions, CC BY 4.0) into place
+nodes (city, towns, islands, counties, suburbs and neighbourhoods, each at
+the medoid of its landmarks), points of interest (categories with an OSM
+tag) and names of the buildings and water named landmarks stand in.
+
 OpenStreetMap data © OpenStreetMap contributors, ODbL; it is used to train
 the models and is not copied into the map.

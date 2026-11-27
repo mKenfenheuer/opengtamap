@@ -137,7 +137,7 @@ if __name__ == '__main__':
     # shows no edge where the grid ends
     from shapely.geometry import box
     W_, H_ = h.shape[1] * px, h.shape[0] * px
-    bd.append((300, box(X0 - 50000, Y1 - H_ - 50000, X0 + W_ + 50000, Y1 + 50000).difference(box(X0, Y1 - H_, X0 + W_, Y1))))
+    bd.append((300, box(X0 - 50000, Y1 - H_ - 50000, X0 + W_ + 50000, Y1 + 50000).difference(box(X0 + 20, Y1 - H_ + 20, X0 + W_ - 20, Y1 - 20))))   # overlaps by 20 m: no seam
     json.dump({'type': 'FeatureCollection', 'features': [
         {'type': 'Feature', 'properties': {'depth': d}, 'geometry': mapping(ll(p))} for d, p in bd]},
         open(f'{a.out}/depth.geojson', 'w'))

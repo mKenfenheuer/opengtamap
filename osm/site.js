@@ -155,8 +155,15 @@
           { id: 'poi-label', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['has', 'name'],
             layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top' },
             paint: { 'text-color': '#6b4a26', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
+          // counties and the state only in the overview, in grey; the places by rank, larger ones first
+          { id: 'region-label', type: 'symbol', source: 'ogm', 'source-layer': 'place', maxzoom: 12,
+            filter: ['in', ['get', 'class'], ['literal', ['county', 'state']]],
+            layout: { 'text-field': ['get', 'name'], 'text-font': FONT_BOLD, 'symbol-sort-key': ['get', 'rank'],
+              'text-size': ['match', ['get', 'class'], 'state', 20, 14], 'text-transform': 'uppercase', 'text-letter-spacing': 0.15 },
+            paint: { 'text-color': '#8a7f8f', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
           { id: 'place-label', type: 'symbol', source: 'ogm', 'source-layer': 'place',
-            layout: { 'text-field': ['get', 'name'], 'text-font': FONT_BOLD,
+            filter: ['!', ['in', ['get', 'class'], ['literal', ['county', 'state']]]],
+            layout: { 'symbol-sort-key': ['get', 'rank'], 'text-field': ['get', 'name'], 'text-font': FONT_BOLD,
               'text-size': ['match', ['get', 'rank'], 0, 22, 1, 20, 2, 17, 3, 15, 4, 14, 13],
               'text-transform': ['case', ['<=', ['get', 'rank'], 2], 'uppercase', 'none'], 'text-letter-spacing': 0.05 },
             paint: { 'text-color': '#222222', 'text-halo-color': '#ffffff', 'text-halo-width': 2 } }
