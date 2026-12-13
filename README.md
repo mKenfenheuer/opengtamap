@@ -32,23 +32,11 @@ The map started as a vectorisation of the official GTA VI map as published by
 
 ## Production
 
-`main` is deployed on every push, like the other services:
 
+   `:<short sha>` and `:latest`;
 
-`opengtamap.org`, `www.opengtamap.org` and `editor.opengtamap.org` there
-(`file-provider/opengtamap.yaml`) and gets the certificate from Let's Encrypt
-by Cloudflare DNS challenge. The site sends `www.` to the main host and
-`editor.` to `/edit`, so one login covers everything.
-
-The map database (`leonida.db`: map data, users, changesets, history) and the
-background tiles live outside the image, on the host in
-`/mnt/opengtamap/data`. Back that folder up; it is the map. Administration on
-the host:
-
-```sh
-docker compose exec web python osm/admin.py users
-docker compose exec web python osm/admin.py role NAME admin
-```
+editor. to the container by its labels and gets the certificates from
+Let's Encrypt; Cloudflare proxies the site. Data, backups and the nightly
 
 ## Development
 
