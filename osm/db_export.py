@@ -62,45 +62,58 @@ def changesets(db, out):
                 'bbox': None if a is None else {'min_lat': a, 'max_lat': b, 'min_lon': c, 'max_lon': d}}
         if not (os.path.exists(f'{out}/{cs_path(i)}.osc.gz') and os.path.exists(f'{out}/{cs_path(i)}.json')): todo.append(meta)
         yield meta, None
-    if not todo: return
-    want = {m['id'] for m in todo}
-    # every version of every element, grouped by the changeset that made it
-    vers = defaultdict(dict)                              # changeset -> {(type, id, version): (...)}
-    for table, kind in (('node_history', 'node'), ('nodes', 'node')):
-        for i, v, lat, lon, vis, t, cs, ts in db.execute(f'SELECT id, version, lat, lon, visible, tags, changeset, timestamp FROM {table}'):
-            if cs in want: vers[cs][('node', i, v)] = (vis, t, ts, (lat, lon))
-    for i, v, vis, t, cs, ts, nodes in db.execute('SELECT id, version, visible, tags, changeset, timestamp, nodes FROM way_history'):
-        if cs in want: vers[cs][('way', i, v)] = (vis, t, ts, json.loads(nodes) if nodes else [])
-    cur_nodes = defaultdict(list)
-    for w, n in db.execute('SELECT way_id, node_id FROM way_nodes ORDER BY way_id, seq'): cur_nodes[w].append(n)
-    for i, v, vis, t, cs, ts in db.execute('SELECT id, version, visible, tags, changeset, timestamp FROM ways'):
-        if cs in want: vers[cs][('way', i, v)] = (vis, t, ts, cur_nodes.get(i, []))
-    for i, v, vis, t, cs, ts, mem in db.execute('SELECT id, version, visible, tags, changeset, timestamp, members FROM relation_history'):
-        if cs in want: vers[cs][('relation', i, v)] = (vis, t, ts, json.loads(mem) if mem else [])
-    cur_mem = defaultdict(list)
-    for r, ty, ref, role in db.execute('SELECT relation_id, type, ref, role FROM relation_members ORDER BY relation_id, seq'): cur_mem[r].append([ty, ref, role])
-    for i, v, vis, t, cs, ts in db.execute('SELECT id, version, visible, tags, changeset, timestamp FROM relations'):
-        if cs in want: vers[cs][('relation', i, v)] = (vis, t, ts, cur_mem.get(i, []))
-    order = {'node': 0, 'way': 1, 'relation': 2}
-    for meta in todo:
-        cs = meta['id']; who = f' changeset="{cs}" uid="{meta["uid"]}" user={quoteattr(meta["user"])}'
-        blocks = {'create': [], 'modify': [], 'delete': []}
-        for (kind, i, v), (vis, t, ts, body) in sorted(vers[cs].items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][2])):
-            tags = ''.join(f'<tag k={quoteattr(k)} v={quoteattr(str(x))}/>' for k, x in osmdb.tags_of(t).items())
-            head = f'<{kind} id="{i}" version="{v}" timestamp="{ts}"{who}'
-            if not vis:
-                blocks['delete'].append(f'{head}/>'); continue
-            if kind == 'node': xml = f'{head} lat="{body[0]}" lon="{body[1]}"' + (f'>{tags}</node>' if tags else '/>')
-            elif kind == 'way': xml = f'{head}>' + ''.join(f'<nd ref="{n}"/>' for n in body) + f'{tags}</way>'
-            else: xml = f'{head}>' + ''.join(f'<member type="{ty}" ref="{ref}" role={quoteattr(role)}/>' for ty, ref, role in body) + f'{tags}</relation>'
-            blocks['create' if v == 1 else 'modify'].append(xml)
-        doc = '<?xml version="1.0" encoding="UTF-8"?>\n<osmChange version="0.6" generator="OpenGTAMap db_export.py">\n'
-        for b in ('create', 'modify', 'delete'):
-            if blocks[b]: doc += f'<{b}>\n' + '\n'.join(blocks[b]) + f'\n</{b}>\n'
-        doc += '</osmChange>\n'
-        write_atomic(f'{out}/{cs_path(cs)}.osc.gz', gz(doc))
-        write_atomic(f'{out}/{cs_path(cs)}.json', (json.dumps(meta, indent=1, ensure_ascii=False) + '\n').encode())
+    for meta in todo:                                     # one at a time, streamed: the first import alone has 800,000 changes
+        write_changeset(db, out, meta)
         yield meta, True
+
+
+def write_changeset(db, out, meta):
+    cs = meta['id']; who = f' changeset="{cs}" uid="{meta["uid"]}" user={quoteattr(meta["user"])}'
+    rows = []                                             # (kind, id, version, visible, tags, timestamp, body)
+    for table in ('node_history', 'nodes'):
+        for i, v, lat, lon, vis, t, ts in db.execute(f'SELECT id, version, lat, lon, visible, tags, timestamp FROM {table} WHERE changeset = ?', (cs,)):
+            rows.append((0, i, v, vis, t, ts, (lat, lon)))
+    for i, v, vis, t, ts, nodes in db.execute('SELECT id, version, visible, tags, timestamp, nodes FROM way_history WHERE changeset = ?', (cs,)):
+        rows.append((1, i, v, vis, t, ts, json.loads(nodes) if nodes else []))
+    cur = defaultdict(list)
+    for w, n in db.execute('SELECT wn.way_id, wn.node_id FROM way_nodes wn JOIN ways w ON w.id = wn.way_id '
+                           'WHERE w.changeset = ? ORDER BY wn.way_id, wn.seq', (cs,)):
+        cur[w].append(n)
+    for i, v, vis, t, ts in db.execute('SELECT id, version, visible, tags, timestamp FROM ways WHERE changeset = ?', (cs,)):
+        rows.append((1, i, v, vis, t, ts, cur.get(i, [])))
+    for i, v, vis, t, ts, mem in db.execute('SELECT id, version, visible, tags, timestamp, members FROM relation_history WHERE changeset = ?', (cs,)):
+        rows.append((2, i, v, vis, t, ts, json.loads(mem) if mem else []))
+    cur = defaultdict(list)
+    for r, ty, ref, role in db.execute('SELECT m.relation_id, m.type, m.ref, m.role FROM relation_members m JOIN relations r ON r.id = m.relation_id '
+                                       'WHERE r.changeset = ? ORDER BY m.relation_id, m.seq', (cs,)):
+        cur[r].append([ty, ref, role])
+    for i, v, vis, t, ts in db.execute('SELECT id, version, visible, tags, timestamp FROM relations WHERE changeset = ?', (cs,)):
+        rows.append((2, i, v, vis, t, ts, cur.get(i, [])))
+    rows = sorted({r[:3]: r for r in rows}.values(), key=lambda r: r[:3])
+    kinds = ('node', 'way', 'relation')
+
+    def xml(r):
+        k, i, v, vis, t, ts, body = r; kind = kinds[k]
+        head = f'<{kind} id="{i}" version="{v}" timestamp="{ts}"{who}'
+        if not vis: return f'{head}/>'
+        tags = ''.join(f'<tag k={quoteattr(kk)} v={quoteattr(str(x))}/>' for kk, x in osmdb.tags_of(t).items())
+        if kind == 'node': return f'{head} lat="{body[0]}" lon="{body[1]}"' + (f'>{tags}</node>' if tags else '/>')
+        if kind == 'way': return f'{head}>' + ''.join(f'<nd ref="{n}"/>' for n in body) + f'{tags}</way>'
+        return f'{head}>' + ''.join(f'<member type="{ty}" ref="{ref}" role={quoteattr(role)}/>' for ty, ref, role in body) + f'{tags}</relation>'
+
+    path = f'{out}/{cs_path(cs)}.osc.gz'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.part', 'wb') as raw, gzip.GzipFile(filename='', mode='wb', compresslevel=6, fileobj=raw, mtime=0) as f:
+        f.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<osmChange version="0.6" generator="OpenGTAMap db_export.py">\n')
+        for block, test in (('create', lambda r: r[3] and r[2] == 1), ('modify', lambda r: r[3] and r[2] > 1), ('delete', lambda r: not r[3])):
+            part = [r for r in rows if test(r)]
+            if not part: continue
+            f.write(f'<{block}>\n'.encode())
+            for r in part: f.write((xml(r) + '\n').encode('utf-8'))
+            f.write(f'</{block}>\n'.encode())
+        f.write(b'</osmChange>\n')
+    os.replace(path + '.part', path)
+    write_atomic(f'{out}/{cs_path(cs)}.json', (json.dumps(meta, indent=1, ensure_ascii=False) + '\n').encode())
 
 
 def sha(path):
