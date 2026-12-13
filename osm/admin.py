@@ -12,7 +12,7 @@
                                                      # one-time link (24 h) to set the password
     python3 osm/admin.py erase NAME                  # delete an account's personal data (on request)
     python3 osm/admin.py confirm NAME                # count the account's e-mail address as confirmed
-    python3 osm/admin.py mail-test ADDRESS           # send one test mail through the mail gateway, now
+    python3 osm/admin.py mail-test ADDRESS           # send one test mail through the mail server, now
 
 Safe to run while the server is running (SQLite in WAL mode). Suspending
 logs the account out everywhere. Erasing (as the privacy policy promises on
@@ -111,9 +111,9 @@ def main():
         db.execute('UPDATE users SET email_verified = 1 WHERE id = ?', (u['id'],)); print(f'{u["display_name"]}: e-mail address confirmed')
     elif a.command == 'mail-test':
         import mail
-        if not mail.PASSWORD: sys.exit('OGM_SMTP_PASSWORD is not set: nothing would be sent')
+        if not (mail.HOST and mail.PASSWORD): sys.exit('No mail server configured (OGM_MAIL_CONFIG): nothing would be sent')
         err = mail.deliver(mail.message(a.args[0], 'OpenGTAMap test mail',
-                                        'This is a test of the mail gateway. Nothing to do.\n' + mail.FOOTER))
+                                        'This is a test of the mail server. Nothing to do.\n' + mail.FOOTER))
         sys.exit(f'failed: {err}' if err else 0)
 
 

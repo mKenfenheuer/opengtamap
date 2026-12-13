@@ -452,7 +452,9 @@ its own settings and your login for this browser. This stays on your device.</li
 salted hash (PBKDF2). The e-mail address is never shown to anyone. It is used to log in, to answer you, and for the mails the
 account needs: the link that confirms the address (you can edit once it is confirmed), links to reset a forgotten password,
 and a notice when the password or the address changes. There are no newsletters or other mails. These mails are sent from
-message (see Contact below). You may add a text about yourself to your profile. Legal
+noreply@opengtamap.org through the operator's own mail server; on the way they pass the mail server that hosts your
+address. If you reply to one, your reply reaches the operator and is handled like any other message (see Contact
+below). You may add a text about yourself to your profile. Legal
 basis: the contract of using the site (Art. 6 (1) (b) GDPR).</p>
 
 <h2>Your edits are public</h2>

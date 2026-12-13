@@ -32,11 +32,10 @@ The map started as a vectorisation of the official GTA VI map as published by
 
 ## Production
 
-
-   `:<short sha>` and `:latest`;
-
-editor. to the container by its labels and gets the certificates from
-Let's Encrypt; Cloudflare proxies the site. Data, backups and the nightly
+opengtamap.org runs the image from this repository behind a reverse proxy
+and Cloudflare. Hosting, backups and deployment are run by the operator
+and are not part of this repository. The database is exported every night
+to https://opengtamap.org/db/ and https://github.com/mKenfenheuer/opengtamap-db.
 
 ## Development
 

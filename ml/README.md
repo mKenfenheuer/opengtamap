@@ -12,6 +12,7 @@ hills are the closest real thing there is.
   with nine classes (ground, water, park, natural, sand, paved, building,
   road, rail) plus a channel for the edges between buildings.
 
+Both train on a single GPU (an RTX 3090 is enough) in Docker.
 
 ## Training data
 

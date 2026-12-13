@@ -112,11 +112,11 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
   for at most 5 mails an hour, one account for one reset link per 10 minutes.
   `admin.py reset-link NAME` still prints a link (24 hours) for an account
   without an address.
-- Mail (`osm/mail.py`) goes out through the mail gateway
-  opengtamap.org) in a background thread, never retried. The gateway only
-  accepts the login from the production server. Without
-  `OGM_SMTP_PASSWORD` or `OGM_SMTP_PASSWORD_FILE` (local development) every mail is printed to the log
-  instead, links included. `admin.py mail-test ADDRESS` sends one test mail.
+- Mail (`osm/mail.py`) goes out over SMTP with STARTTLS, in a background
+  thread, never retried. Server, account and addresses come from a JSON
+  file (`OGM_MAIL_CONFIG`) or environment variables; without them (local
+  development) every mail is printed to the log instead, links included.
+  `admin.py mail-test ADDRESS` sends one test mail.
 
 ### Editing and history
 

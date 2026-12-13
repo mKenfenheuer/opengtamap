@@ -1,43 +1,40 @@
 """E-mail from the site: account confirmation, password resets and notices.
 
-Mail goes out through the mail gateway (SMTP with STARTTLS on port
-587, as the account opengtamap; see docker-compose.yml), which signs it
-with DKIM for opengtamap.org. The gateway only takes logins from the
-production server and locks an address out after 10 failed logins in 15
-minutes, so nothing here retries a failed send.
+Mail goes out over SMTP with STARTTLS. Server, account and addresses come
+from a JSON file (OGM_MAIL_CONFIG; keys host, port, user, password, from,
+reply_to), and each can be overridden by OGM_SMTP_HOST, OGM_SMTP_PORT,
+OGM_SMTP_USER, OGM_SMTP_PASSWORD, OGM_MAIL_FROM and OGM_MAIL_REPLY_TO.
+Nothing here retries a failed send: mail servers lock out an address after
+a few failed logins.
 
 Sending happens in one background thread, never in the request: a slow
-or failing gateway only shows up in the log. Without a password (OGM_SMTP_PASSWORD or
-OGM_SMTP_PASSWORD_FILE; local development) nothing is sent and the whole mail is logged instead,
+or failing server only shows up in the log. Without a server and password
+(local development) nothing is sent and the whole mail is logged instead,
 links included.
 
-opengtamap.org has no mailbox: replies go to OGM_MAIL_REPLY_TO
-write instead.
+opengtamap.org has no mailbox: replies go to reply_to, and without one
+every mail says where to write instead.
 """
-import os, queue, smtplib, ssl, sys, threading
+import json, os, queue, smtplib, ssl, sys, threading
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
-HOST = os.environ.get('OGM_SMTP_HOST', '')
-PORT = int(os.environ.get('OGM_SMTP_PORT') or 587)
-USER = os.environ.get('OGM_SMTP_USER', 'opengtamap')
+
+def _config():
+    c = {}
+    f = os.environ.get('OGM_MAIL_CONFIG')
+    if f:
+        try:
+            with open(f) as fh: c = json.load(fh)
+        except (OSError, ValueError):
+            c = {}
+    env = lambda k, key, d='': os.environ.get(k) or c.get(key) or d
+    return (env('OGM_SMTP_HOST', 'host'), int(env('OGM_SMTP_PORT', 'port', 587)), env('OGM_SMTP_USER', 'user'),
+            env('OGM_SMTP_PASSWORD', 'password'), env('OGM_MAIL_FROM', 'from', 'OpenGTAMap <noreply@opengtamap.org>'),
+            env('OGM_MAIL_REPLY_TO', 'reply_to'))
 
 
-
-def _password():
-    """OGM_SMTP_PASSWORD, or the file OGM_SMTP_PASSWORD_FILE names (the
-    Docker secret in production)."""
-    if os.environ.get('OGM_SMTP_PASSWORD'): return os.environ['OGM_SMTP_PASSWORD']
-    f = os.environ.get('OGM_SMTP_PASSWORD_FILE')
-    try:
-        return open(f).read().strip() if f else ''
-    except OSError:
-        return ''
-
-
-PASSWORD = _password()
-FROM = os.environ.get('OGM_MAIL_FROM', 'OpenGTAMap <noreply@opengtamap.org>')
-REPLY_TO = os.environ.get('OGM_MAIL_REPLY_TO', '')
+HOST, PORT, USER, PASSWORD, FROM, REPLY_TO = _config()
 TIMEOUT = 30
 
 _queue = queue.Queue()
@@ -69,8 +66,8 @@ def message(to, subject, text):
 
 def deliver(msg):
     """Sends one message now; returns None or the error as text."""
-    if not PASSWORD:
-        log(f'not sent (no OGM_SMTP_PASSWORD), this is the mail:\n{msg}')
+    if not (HOST and PASSWORD):
+        log(f'not sent (no mail server configured), this is the mail:\n{msg}')
         return None
     try:
         with smtplib.SMTP(HOST, PORT, timeout=TIMEOUT) as s:
@@ -80,7 +77,7 @@ def deliver(msg):
         log(f'sent "{msg["Subject"]}" to {masked(msg["To"])}')
         return None
     except (smtplib.SMTPException, OSError) as e:
-        # the reply text of the gateway, never the password
+        # the reply text of the server, never the password
         err = f'{type(e).__name__}: {e}'
         log(f'FAILED "{msg["Subject"]}" to {masked(msg["To"])}: {err}')
         return err

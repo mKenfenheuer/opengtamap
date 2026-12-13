@@ -6,8 +6,8 @@
 
 `tiles` cuts the GTA map (GTADB level 6, 0.5 m per pixel) into 512 px tiles
 that overlap by a quarter, sends each to the model through an
-OpenAI-compatible API (LLM-URL, key in OGM_LLM_KEY or
-build/ml/llm.key) and keeps every answer in build/ml/answers/, so an
+OpenAI-compatible API (base URL in OGM_LLM_URL or build/ml/llm.url, key in
+OGM_LLM_KEY or build/ml/llm.key) and keeps every answer in build/ml/answers/, so an
 interrupted run carries on where it stopped. Tiles of open sea are skipped.
 
 `merge` turns the answers into one network in in-game metres: of each tile
@@ -32,6 +32,12 @@ PROMPT = ("This is a 512 x 512 px tile of the GTA VI map (0.5 m per pixel). Trac
           "one entry per road, roads that meet share the exact same point. Classes: motorway, motorway_link, "
           "trunk, trunk_link, primary, secondary, tertiary, residential, unclassified, service.")
 GRID_X0, GRID_Y1 = -12288, 12288           # the vectoriser's grid corner, in metres
+
+
+def api_url():
+    u = os.environ.get('OGM_LLM_URL')
+    if not u: u = open(os.path.join(ROOT, 'build', 'ml', 'llm.url')).read().strip()
+    return u.rstrip('/')
 
 
 def key():
@@ -61,7 +67,7 @@ def ask(model, img):
             'messages': [{'role': 'user', 'content': [
                 {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(buf).decode()}},
                 {'type': 'text', 'text': PROMPT}]}]}
-    req = urllib.request.Request('LLM-URL/chat/completions', data=json.dumps(body).encode(),
+    req = urllib.request.Request(api_url() + '/chat/completions', data=json.dumps(body).encode(),
                                  headers={'Authorization': 'Bearer ' + key(), 'Content-Type': 'application/json',
                                           'User-Agent': 'opengtamap-infer'})
     for attempt in range(6):

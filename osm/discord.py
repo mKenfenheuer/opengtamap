@@ -2,6 +2,7 @@
 
 The webhook URL (a secret: whoever has it can post to the channel) is read
 from OGM_DISCORD_WEBHOOK or from the file discord_webhook.url next to the
+database (the operator puts it there). Without one nothing is posted.
 Posting runs in a thread of its own and never holds up or breaks a save;
 the message mentions no one, whatever the changeset comment says.
 """
