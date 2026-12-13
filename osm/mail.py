@@ -7,8 +7,8 @@ production server and locks an address out after 10 failed logins in 15
 minutes, so nothing here retries a failed send.
 
 Sending happens in one background thread, never in the request: a slow
-or failing gateway only shows up in the log. Without OGM_SMTP_PASSWORD
-(local development) nothing is sent and the whole mail is logged instead,
+or failing gateway only shows up in the log. Without a password (OGM_SMTP_PASSWORD or
+OGM_SMTP_PASSWORD_FILE; local development) nothing is sent and the whole mail is logged instead,
 links included.
 
 opengtamap.org has no mailbox: replies go to OGM_MAIL_REPLY_TO
@@ -21,7 +21,21 @@ from email.utils import formatdate, make_msgid
 HOST = os.environ.get('OGM_SMTP_HOST', '')
 PORT = int(os.environ.get('OGM_SMTP_PORT') or 587)
 USER = os.environ.get('OGM_SMTP_USER', 'opengtamap')
-PASSWORD = os.environ.get('OGM_SMTP_PASSWORD', '')
+
+
+
+def _password():
+    """OGM_SMTP_PASSWORD, or the file OGM_SMTP_PASSWORD_FILE names (the
+    Docker secret in production)."""
+    if os.environ.get('OGM_SMTP_PASSWORD'): return os.environ['OGM_SMTP_PASSWORD']
+    f = os.environ.get('OGM_SMTP_PASSWORD_FILE')
+    try:
+        return open(f).read().strip() if f else ''
+    except OSError:
+        return ''
+
+
+PASSWORD = _password()
 FROM = os.environ.get('OGM_MAIL_FROM', 'OpenGTAMap <noreply@opengtamap.org>')
 REPLY_TO = os.environ.get('OGM_MAIL_REPLY_TO', '')
 TIMEOUT = 30

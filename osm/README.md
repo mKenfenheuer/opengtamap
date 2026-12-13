@@ -115,7 +115,7 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
 - Mail (`osm/mail.py`) goes out through the mail gateway
   opengtamap.org) in a background thread, never retried. The gateway only
   accepts the login from the production server. Without
-  `OGM_SMTP_PASSWORD` (local development) every mail is printed to the log
+  `OGM_SMTP_PASSWORD` or `OGM_SMTP_PASSWORD_FILE` (local development) every mail is printed to the log
   instead, links included. `admin.py mail-test ADDRESS` sends one test mail.
 
 ### Editing and history

@@ -11,18 +11,20 @@ services:
       # CF-Connecting-IP are believed
       OGM_TRUSTED_PROXIES: "172.31.250.1"
       # mail (osm/mail.py) through the mail gateway, which accepts this
-      # login only from the production server; SMTP_PASSWORD is a CI variable
-      # of the project, in the deploy job's environment. Empty (a compose run
-      # by hand): no mail is sent, it is logged instead
+      # login only from the production server. The password comes from the
+      # secret below, which the deploy job writes from the CI variable
+      # SMTP_PASSWORD, so a docker compose up by hand keeps it too
       OGM_SMTP_PORT: "587"
       OGM_SMTP_USER: "opengtamap"
-      OGM_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      OGM_SMTP_PASSWORD_FILE: "/run/secrets/smtp_password"
       OGM_MAIL_FROM: "OpenGTAMap <noreply@opengtamap.org>"
       # opengtamap.org has no mailbox: answers to the mails go here
     volumes:
       # leonida.db (the map, with users and history), gtadb-tiles/, terrain/,
       # the database export and the vector tile cache
       - /mnt/opengtamap/data:/data
+    secrets:
+      - smtp_password
     networks:
       - web
     labels:
@@ -34,6 +36,10 @@ services:
       traefik.http.routers.opengtamap.tls.domains[0].main: "opengtamap.org"
       traefik.http.routers.opengtamap.tls.domains[0].sans: "www.opengtamap.org,editor.opengtamap.org"
       traefik.http.services.opengtamap.loadbalancer.server.port: "8800"
+
+secrets:
+  smtp_password:
+    file: /etc/opengtamap/smtp_password
 
 networks:
   web:
