@@ -125,6 +125,18 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith('text/') or ctype in ('application/javascript', 'application/json'): ctype += '; charset=utf-8'
         self.send(200, open(path, 'rb').read(), ctype)
 
+    def export_file(self, rel):
+        """A file of the database export (osm/db_export.py), or a folder's index.html."""
+        f = self.under(EXPORT_DIR, rel) if rel else os.path.realpath(EXPORT_DIR)
+        if f and os.path.isdir(f): f = os.path.join(f, 'index.html')
+        if not f or not os.path.isfile(f) or os.path.basename(f).endswith('.part'): return self.send(404, 'not found', 'text/plain')
+        name = os.path.basename(f)
+        ctype = ('application/gzip' if name.endswith('.gz') else 'text/html; charset=utf-8' if name.endswith('.html')
+                 else 'application/json; charset=utf-8' if name.endswith('.json') else 'text/plain; charset=utf-8')
+        h = {'Cache-Control': 'public, max-age=600', 'Access-Control-Allow-Origin': '*'}
+        if name.endswith('.gz'): h['Content-Disposition'] = f'attachment; filename="{name}"'
+        self.send(200, open(f, 'rb').read(), ctype, h)
+
     def under(self, base, rel):
         """A file inside base, never outside it."""
         f = os.path.realpath(os.path.join(base, rel.lstrip('/')))
@@ -232,11 +244,11 @@ class Handler(BaseHTTPRequestHandler):
                 data = MAP.get(*map(int, m.groups())) if m else None
                 if data is None: return self.send(404, 'no tile', 'text/plain')
                 return self.send(200, data, 'application/vnd.mapbox-vector-tile')
-            if p in ('/download/leonida.osm.gz', '/download/leonida.geojson.gz'):
-                f = os.path.join(EXPORT_DIR, p.rsplit('/', 1)[1])
-                if not os.path.isfile(f): return self.send(404, 'no export yet', 'text/plain')
-                return self.send(200, open(f, 'rb').read(), 'application/gzip',
-                                 {'Content-Disposition': f'attachment; filename="{os.path.basename(f)}"', 'Cache-Control': 'public, max-age=3600'})
+            if p in ('/download/leonida.osm.gz', '/download/leonida.geojson.gz'):     # the first layout's links
+                return self.send(301, b'', 'text/plain', {'Location': '/db/latest/' + p.rsplit('/', 1)[1]})
+            if p == '/db': return self.send(301, b'', 'text/plain', {'Location': '/db/'})
+            if p.startswith('/db/'):
+                return self.export_file(p[len('/db/'):])
             if p.startswith('/dem/'):
                 m = re.fullmatch(r'/dem/(\d+)/(\d+)/(\d+)\.png', p)
                 f = m and os.path.join(MAP.terrain_dir, 'dem', *m.groups()[:2], m.group(3) + '.png')
@@ -303,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
                 items = [api.changeset_json(r) for r in rs]
             return self.html(pages.history_page(user, csrf, items, items[-1]['id'] if len(items) == 50 else None))
         if p == '/copyright': return self.html(pages.copyright_page(user, csrf))
+        if p == '/contact': return self.html(pages.contact_page(user, csrf))
+        if p == '/imprint': return self.html(pages.imprint_page(user, csrf))
+        if p in ('/impressum', '/legal'): return self.redirect('/imprint')
         m = re.fullmatch(r'/changeset/(\d+)', p)
         if m:
             page = max(0, int(arg('page', '0') or 0)); per = 200

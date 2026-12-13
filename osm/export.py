@@ -28,12 +28,17 @@ def main():
     ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'osm'))
     ap.add_argument('--gzip', action='store_true')
     a = ap.parse_args()
-    os.makedirs(a.out, exist_ok=True)
-    db = osmdb.connect(a.db)
+    write(a.db, a.out, a.gzip)
+
+
+def write(db_path, out, gz=False):
+    """leonida.osm and leonida.geojson (or, with gz, .osm.gz and .geojson.gz) in out."""
+    os.makedirs(out, exist_ok=True)
+    db = osmdb.connect(db_path)
     tagx = lambda t: ''.join(f'<tag k={quoteattr(k)} v={quoteattr(v)}/>' for k, v in osmdb.tags_of(t).items())
 
     loc = {}
-    with open(f'{a.out}/leonida.osm', 'w') as f:
+    with open(f'{out}/leonida.osm', 'w') as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="Leonida Mapper">\n')
         for i, lat, lon, v, ts, t in db.execute('SELECT id, lat, lon, version, timestamp, tags FROM nodes WHERE visible = 1 ORDER BY id'):
             loc[i] = (lon, lat)
@@ -86,14 +91,16 @@ def main():
         if ins: g = g.difference(unary_union(ins))
         props = {k: v for k, v in t.items() if k != 'type'}
         feats.append({'type': 'Feature', 'id': f'r{i}', 'properties': props, 'geometry': mapping(g)})
-    json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{a.out}/leonida.geojson', 'w'))
-    print(f'{len(loc)} nodes, {len(ways)} ways, {len(rels)} relations -> {a.out}/leonida.osm')
-    print(f'{len(feats)} features -> {a.out}/leonida.geojson')
-    if a.gzip:
+    json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{out}/leonida.geojson', 'w'))
+    print(f'{len(loc)} nodes, {len(ways)} ways, {len(rels)} relations -> {out}/leonida.osm')
+    print(f'{len(feats)} features -> {out}/leonida.geojson')
+    if gz:
         import gzip, shutil
         for name in ('leonida.osm', 'leonida.geojson'):
-            src = f'{a.out}/{name}'
-            with open(src, 'rb') as fi, gzip.open(src + '.gz.part', 'wb', compresslevel=6) as fo: shutil.copyfileobj(fi, fo)
+            src = f'{out}/{name}'
+            # no time stamp in the gzip header: the same map gives the same file (git sees no change)
+            with open(src, 'rb') as fi, open(src + '.gz.part', 'wb') as raw, \
+                 gzip.GzipFile(filename='', mode='wb', compresslevel=6, fileobj=raw, mtime=0) as fo: shutil.copyfileobj(fi, fo)
             os.replace(src + '.gz.part', src + '.gz'); os.remove(src)
 
 

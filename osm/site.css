@@ -85,7 +85,7 @@ body.page-edit #id-container { position: absolute; top: 48px; left: 0; right: 0;
   main.home .map-pane { flex: none; height: 65vh; min-height: 320px; }
   main.split .map-pane { flex: none; height: 50vh; min-height: 280px; order: -1; }
   main.home .side, main.split .detail { width: auto; border: 0; }
-  header.top nav.main a:not(#nav-edit) { display: none; }
+  header.top nav.main a:not(#nav-edit):not(#nav-imprint) { display: none; }
 }
 
 .map-toggle {
@@ -110,3 +110,8 @@ body.page-edit #id-container { position: absolute; top: 48px; left: 0; right: 0;
 .progress .kinds .label { width: 90px; }
 .progress .kinds .bar { flex: 1; }
 .progress .kinds .num { width: 90px; text-align: right; color: #666; font-variant-numeric: tabular-nums; }
+/* the community card on the home page */
+.community { margin: 18px 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #f5f6fe; }
+.community h2 { margin-top: 0; }
+.button.discord { background: #5865f2; border-color: #5865f2; color: #fff; }
+.button.discord:hover { background: #4752c4; border-color: #4752c4; }

@@ -50,7 +50,7 @@ def layout(title, body, user=None, csrf='', head='', page_class=''):
 <body class="{page_class}">
 <header class="top">
   <a class="brand" href="/">{BRAND}</a>
-  <nav class="main"><a href="/edit" id="nav-edit">Edit</a><a href="/history">History</a><a href="/copyright">Copyright</a></nav>
+  <nav class="main"><a href="/edit" id="nav-edit">Edit</a><a href="/history">History</a><a href="/db/">Data</a><a href="/contact">Contact</a><a href="/copyright">Copyright</a><a href="/imprint" id="nav-imprint">Imprint</a></nav>
   <nav class="user">{right}</nav>
 </header>
 {body}
@@ -93,6 +93,14 @@ def home(user, csrf, recent, progress=None):
     places and points of interest; every change is kept, with its author.</p>
     <p>{'<a class="button primary" href="/edit">Start editing</a>' if user else '<a class="button primary" href="/signup">Sign up to edit</a> <a class="button" href="/login">Log in</a>'}</p>
     {progress_card(progress)}
+    <section class="community">
+      <h2>Join the community</h2>
+      <p>Talk with other mappers on our Discord server: what to map next, how to tag something, what you found
+      in the trailers and screenshots.</p>
+      <p><a class="button discord" href="{DISCORD}" target="_blank" rel="noopener">Join the Discord server</a></p>
+      <p class="muted">The code is on <a href="{GITHUB_CODE}">GitHub</a>, the whole database too
+      (<a href="/db/">download</a>, <a href="{GITHUB_DB}">GitHub</a>).</p>
+    </section>
     <h2>Recent changes</h2>
     <ul class="changesets">{items}</ul>
     <p><a href="/history">All changes</a></p>
@@ -283,20 +291,76 @@ def user_page(viewer, csrf, u, changesets, older, stats):
 EXPORT_DIR = None
 
 
+DISCORD = 'https://discord.gg/GGEvUHKaQc'
+GITHUB_CODE = 'https://github.com/mKenfenheuer/opengtamap'
+GITHUB_DB = 'https://github.com/mKenfenheuer/opengtamap-db'
+CONTACT = {'name': 'Maximilian Kenfenheuer', 'street': 'Lindenweg 6', 'city': '42929 Wermelskirchen', 'country': 'Germany',
+           'phone': '+49 1525 9431 186', 'email': 'maximilian@mkenfenheuer.de', 'web': 'https://www.mkenfenheuer.de/'}
+
+
 def downloads():
-    """Links to the nightly export (osm/export.py --gzip), with size and date."""
+    """Links to the nightly database export (osm/db_export.py), with size and date."""
     import time
     items = []
-    for name, what in (('leonida.osm.gz', 'OpenStreetMap XML, for osmium, tilemaker, JOSM and the like'),
-                       ('leonida.geojson.gz', 'GeoJSON, every tagged feature, multipolygons assembled')):
-        f = os.path.join(EXPORT_DIR or '', name)
+    for name, what in (('leonida.osm.gz', 'the whole map as OpenStreetMap XML, for osmium, tilemaker, JOSM and the like'),
+                       ('leonida.geojson.gz', 'every tagged feature as GeoJSON, multipolygons assembled')):
+        f = os.path.join(EXPORT_DIR or '', 'latest', name)
         if not EXPORT_DIR or not os.path.isfile(f): continue
         st = os.stat(f)
-        items.append(f'<li><a href="/download/{name}">{name}</a> ({st.st_size / 1e6:.0f} MB, '
+        items.append(f'<li><a href="/db/latest/{name}">{name}</a> ({st.st_size / 1e6:.0f} MB, '
                      f'{time.strftime("%Y-%m-%d", time.gmtime(st.st_mtime))}): {what}</li>')
     if not items: return '<p>The nightly export is not ready yet.</p>'
-    return ('<p>The whole map, exported every night. Coordinates are in degrees as in the editor; elements the '
-            'models drew and no mapper has checked yet carry <code>ogm:review=model</code>.</p><ul>' + ''.join(items) + '</ul>')
+    return ('<p>The whole database, exported every night: the map as it is now and every changeset as osmChange, '
+            'to stay in sync. Browse it at <a href="/db/">/db/</a> (with <a href="/db/index.json">index.json</a> for scripts), '
+            f'or clone it from <a href="{GITHUB_DB}">GitHub</a>. Coordinates are in degrees as in the editor; elements the '
+            'models drew and no mapper has checked yet carry <code>ogm:review=model</code>.</p><ul>' + ''.join(items) +
+            '<li><a href="/db/changesets/">changesets/</a>: every changeset as osmChange, with its metadata</li></ul>')
+
+
+def contact_page(user, csrf):
+    c = CONTACT
+    return form_page('Contact', f'''
+<p>Questions, ideas or something wrong on the map? The quickest way is the community:</p>
+<ul>
+<li><b>Discord:</b> <a href="{DISCORD}" target="_blank" rel="noopener">join the OpenGTAMap server</a>, for questions about
+mapping and tagging and to talk with other mappers.</li>
+<li><b>Bugs and features of the site:</b> <a href="{GITHUB_CODE}/issues">GitHub issues</a>.</li>
+<li><b>Mistakes on the map:</b> fix them yourself in the <a href="/edit">editor</a>, every account can edit.</li>
+</ul>
+<p>For everything else, and for legal matters, write to <a href="mailto:{c['email']}">{c['email']}</a>.
+The operator's full details are in the <a href="/imprint">imprint</a>.</p>''', user, csrf)
+
+
+def imprint_page(user, csrf):
+    c = CONTACT
+    addr = f"{c['name']}<br>{c['street']}<br>{c['city']}<br>{c['country']}"
+    return form_page('Imprint', f'''
+<p class="muted">Impressum. Information pursuant to § 5 DDG (Digitale-Dienste-Gesetz, Germany).</p>
+<h2>Operator</h2>
+<p>{addr}</p>
+<p>Phone: {c['phone']}<br>Email: <a href="mailto:{c['email']}">{c['email']}</a><br>
+Web: <a href="{c['web']}">{c['web'].replace('https://', '').rstrip('/')}</a></p>
+<h2>Responsible for the content</h2>
+<p>Pursuant to § 18 (2) MStV: {addr}</p>
+<p>The map data is written by the community of mappers; each change shows its author in the
+<a href="/history">history</a>.</p>
+<h2>Liability for content</h2>
+<p>The pages of this site were made with care, but no guarantee is given that the content is accurate, complete or
+current. As a service provider the operator is responsible for his own content under the general laws (§ 7 (1) DDG);
+under §§ 8 to 10 DDG he is not obliged to monitor information that users transmit or store, such as their edits to
+the map. Obligations to remove or block information under the general laws remain unaffected. Once a
+specific infringement becomes known, the content in question is removed at once.</p>
+<h2>Liability for links</h2>
+<p>This site links to websites of third parties, whose content the operator has no influence on; their providers are
+responsible for it. No infringement was evident when the links were set. Should one become known, the link is removed
+at once.</p>
+<h2>Copyright</h2>
+<p>The map data is published under the Open Database License, the code under the GNU General Public License,
+version 2 (see <a href="/copyright">copyright and licence</a>). Grand Theft Auto and Leonida are trademarks of
+Take-Two Interactive and Rockstar Games; {BRAND} is a fan project and is not affiliated with them.</p>
+<h2>Consumer dispute resolution</h2>
+<p>The operator is neither willing nor obliged to take part in dispute resolution proceedings before a consumer
+arbitration board.</p>''', user, csrf)
 
 
 def copyright_page(user, csrf):
@@ -322,7 +386,8 @@ Roads, buildings and land cover were then read off that map by OpenGTAMap's own 
 </ul>
 <p>Everything since was added by the people listed in the <a href="/history">history</a>.</p>
 <h2>Software</h2>
-<p>The site's code is free software under the GNU General Public License, version 2. The editor is
+<p>The site's code is free software under the GNU General Public License, version 2, and on
+<a href="https://github.com/mKenfenheuer/opengtamap">GitHub</a>. The editor is
 <a href="https://github.com/openstreetmap/iD">iD</a> (ISC licence), the editor of OpenStreetMap; the maps
 on this site use <a href="https://leafletjs.com">Leaflet</a> (BSD 2-Clause).</p>
 <p>Grand Theft Auto and Leonida are trademarks of Take-Two Interactive and Rockstar Games.

@@ -9,11 +9,21 @@ is OpenStreetMap data (nodes, ways, relations, tags), so OSM tools read it.
 The map started as a vectorisation of the official GTA VI map as published by
 [GTADB](https://map.gtadb.org) (CC BY 4.0).
 
+## Data and community
+
+- **Download the map:** https://opengtamap.org/db/ (the whole map as OSM XML
+  and GeoJSON, every changeset as osmChange, `index.json` for scripts), also
+  on GitHub: https://github.com/mKenfenheuer/opengtamap-db. Map data under the
+  ODbL 1.0, "© OpenGTAMap contributors".
+- **Discord:** https://discord.gg/GGEvUHKaQc
+- **Bugs and ideas:** the issues of this repository.
+
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `osm/` | The site: website, iD editor, OSM API 0.6, accounts and history. See [osm/README.md](osm/README.md). |
+| `osm/` | The site: website, iD editor, OSM API 0.6, accounts and history, the database export (`db_export.py`). See [osm/README.md](osm/README.md). |
+| `ml/` | The models that read roads, buildings, areas, names and heights off the map. See [ml/README.md](ml/README.md). |
 | `tools/` | The data pipeline: GTADB tiles → vector shapes → roads and buildings → OSM database |
 | `data/crs.json` | The coordinate system (in-game metres as degrees around 0°/0°) |
 | `Dockerfile`, `docker-compose.yml` | Image and service |
