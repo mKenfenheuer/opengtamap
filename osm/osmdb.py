@@ -15,7 +15,7 @@ current row, and nothing is ever lost.
 Every changeset belongs to a user; changeset 1 is the vectorised import and
 belongs to the system user "OpenGTAMap import" (id 1).
 """
-import json, sqlite3, time
+import json, sqlite3, threading, time
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS nodes (id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL,
@@ -93,6 +93,35 @@ def connect(path):
     db.executescript(SCHEMA)
     migrate(db)
     return db
+
+
+class ThreadDB:
+    """The database for a multi-threaded server: every thread gets its own
+    connection, so requests read side by side (WAL lets readers run while
+    one writer writes) instead of queueing for a single connection. SQLite
+    itself serialises the writers; a writer waits up to 30 s for its turn.
+    connect() must have run once first (schema and migrations)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.local = threading.local()
+
+    def conn(self):
+        c = getattr(self.local, 'c', None)
+        if c is None:
+            c = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+            c.execute('PRAGMA busy_timeout = 30000')
+            c.execute('PRAGMA synchronous = NORMAL')
+            c.execute('PRAGMA foreign_keys = OFF')
+            c.execute('PRAGMA temp_store = MEMORY')
+            c.execute('PRAGMA cache_size = -32000')          # 32 MB per connection
+            c.execute('PRAGMA mmap_size = 1073741824')       # read through the OS page cache, shared by all
+            self.local.c = c
+        return c
+
+    def execute(self, *a): return self.conn().execute(*a)
+    def executemany(self, *a): return self.conn().executemany(*a)
+    def executescript(self, *a): return self.conn().executescript(*a)
 
 
 def migrate(db):

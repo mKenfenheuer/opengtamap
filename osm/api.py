@@ -129,6 +129,57 @@ def map_bbox(minlon, minlat, maxlon, maxlat):
     return with_users(nodes_json(all_nodes, False) + ways_json(way_ids, False) + rels)
 
 
+# GET /api/0.6/map in one statement: the same elements as map_bbox(), each
+# assembled as JSON by SQLite. The sqlite3 module lets other threads run while
+# SQLite works, so the editor's tiles are built side by side on every core;
+# in Python they took turns.
+MAP_SQL = """
+WITH bn(id) AS (SELECT b.id FROM node_box b JOIN nodes n ON n.id = b.id
+                WHERE b.minlat >= :s AND b.maxlat <= :n AND b.minlon >= :w AND b.maxlon <= :e AND n.visible = 1),
+     vw(id) AS (SELECT DISTINCT wn.way_id FROM bn JOIN way_nodes wn ON wn.node_id = bn.id
+                JOIN ways w ON w.id = wn.way_id WHERE w.visible = 1),
+     an(id) AS (SELECT id FROM bn UNION SELECT wn.node_id FROM vw JOIN way_nodes wn ON wn.way_id = vw.id),
+     r1(id) AS (SELECT m.relation_id FROM bn JOIN relation_members m ON m.type = 'node' AND m.ref = bn.id
+                UNION SELECT m.relation_id FROM vw JOIN relation_members m ON m.type = 'way' AND m.ref = vw.id),
+     r2(id) AS (SELECT id FROM r1 UNION
+                SELECT m.relation_id FROM r1 JOIN relation_members m ON m.type = 'relation' AND m.ref = r1.id),
+     raw(k, j, tags) AS (
+       SELECT 0, CASE WHEN n.visible
+                   THEN json_object('type', 'node', 'id', n.id, 'lat', n.lat, 'lon', n.lon, 'timestamp', n.timestamp,
+                                    'version', n.version, 'changeset', n.changeset,
+                                    'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1))
+                   ELSE json_object('type', 'node', 'id', n.id, 'timestamp', n.timestamp, 'version', n.version,
+                                    'changeset', n.changeset, 'visible', json('false'),
+                                    'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)) END, n.tags
+         FROM an JOIN nodes n ON n.id = an.id
+         LEFT JOIN changesets c ON c.id = n.changeset LEFT JOIN users u ON u.id = c.user_id
+       UNION ALL
+       SELECT 1, json_object('type', 'way', 'id', w.id,
+                             'nodes', json((SELECT json_group_array(node_id ORDER BY seq) FROM way_nodes WHERE way_id = w.id)),
+                             'timestamp', w.timestamp, 'version', w.version, 'changeset', w.changeset,
+                             'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)), w.tags
+         FROM vw JOIN ways w ON w.id = vw.id
+         LEFT JOIN changesets c ON c.id = w.changeset LEFT JOIN users u ON u.id = c.user_id
+       UNION ALL
+       SELECT 2, json_object('type', 'relation', 'id', r.id,
+                             'members', json((SELECT json_group_array(json_object('type', type, 'ref', ref, 'role', role) ORDER BY seq)
+                                                FROM relation_members WHERE relation_id = r.id)),
+                             'timestamp', r.timestamp, 'version', r.version, 'changeset', r.changeset,
+                             'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)), r.tags
+         FROM r2 JOIN relations r ON r.id = r2.id
+         LEFT JOIN changesets c ON c.id = r.changeset LEFT JOIN users u ON u.id = c.user_id
+         WHERE r.visible = 1)
+SELECT COALESCE('[' || group_concat(CASE WHEN tags IS NULL OR tags IN ('', '{}') THEN j
+                                         ELSE json_set(j, '$.tags', json(tags)) END, ',' ORDER BY k) || ']', '[]')
+  FROM raw
+"""
+
+
+def map_bbox_json(minlon, minlat, maxlon, maxlat):
+    """map_bbox() as JSON text (the elements array), built by SQLite."""
+    return DB.execute(MAP_SQL, {'s': minlat, 'n': maxlat, 'w': minlon, 'e': maxlon, 'sys': osmdb.SYSTEM_USER}).fetchone()[0]
+
+
 def full(kind, i):
     """A way with its nodes, a relation with its members (and their nodes)."""
     if kind == 'way':
@@ -204,16 +255,17 @@ def changeset_row(i):
 
 
 def changeset_contents(cs, limit=500, offset=0):
-    """(kind, id, version, action) of what a changeset did, by kind and id."""
-    parts = []
-    for kind in KINDS:
-        parts.append(f"SELECT '{kind}' AS kind, id, version, visible FROM {kind}s WHERE changeset = :cs")
-        parts.append(f"SELECT '{kind}' AS kind, id, version, visible FROM {kind}_history WHERE changeset = :cs")
-    q = ' UNION ALL '.join(parts) + ' ORDER BY kind, id, version LIMIT :lim OFFSET :off'
-    out = []
-    for kind, i, v, vis in DB.execute(q, {'cs': cs, 'lim': limit, 'off': offset}):
-        out.append((kind, i, v, 'delete' if not vis else 'create' if v == 1 else 'modify'))
-    return out
+    """(kind, id, version, action) of what a changeset did, by kind and id.
+    Each table is read in index order and the two of a kind merged, so a
+    page of an import with a million elements needs no sort of them all."""
+    import heapq, itertools
+    def kind_rows(kind):
+        cur = DB.execute(f'SELECT id, version, visible FROM {kind}s WHERE changeset = ? ORDER BY id', (cs,))
+        old = DB.execute(f'SELECT id, version, visible FROM {kind}_history WHERE changeset = ? ORDER BY id, version', (cs,))
+        for i, v, vis in heapq.merge(cur, old):
+            yield kind, i, v, 'delete' if not vis else 'create' if v == 1 else 'modify'
+    every = itertools.chain.from_iterable(kind_rows(k) for k in sorted(KINDS))
+    return list(itertools.islice(every, offset, offset + limit))
 
 
 # ---------- writing ----------

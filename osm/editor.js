@@ -149,18 +149,29 @@
 
   var highlight = true;
   try { highlight = localStorage.getItem('ogm-review-highlight') !== '0'; } catch (e) { /* private mode */ }
+  // Marks the drawn paths of unchecked features. This walks every path on
+  // screen, so it runs at most once per pause in drawing, never on each frame
+  // of a pan or zoom, and only touches paths whose state changes (a class
+  // change on thousands of SVG paths makes the browser restyle them all).
+  var markTimer = null;
+  function scheduleMark() {
+    if (!highlight || markTimer) return;
+    markTimer = setTimeout(function () { markTimer = null; if (highlight) markDrawn(); }, 150);
+  }
   function markDrawn() {
-    document.querySelectorAll('.layer-osm path.shadow').forEach(function (el) {
-      var d = el.__data__;
+    var g = context.graph();
+    var paths = document.querySelectorAll('.layer-osm path.shadow');
+    for (var i = 0; i < paths.length; i++) {
+      var el = paths[i], d = el.__data__;
       var on = !!(d && d.tags && d.tags[REVIEW]);
-      if (!on && d && d.type === 'way' && el.tagName === 'path') {
+      if (!on && d && d.type === 'way' && g.hasEntity(d.id)) {
         // an untagged ring of an unchecked multipolygon
-        var g = context.graph();
-        on = g.hasEntity(d.id) && !Object.keys(d.tags).length &&
-          g.parentRelations(d).some(function (r) { return r.tags[REVIEW]; });
+        var tagged = false;
+        for (var k in d.tags) { tagged = true; break; }
+        on = !tagged && g.parentRelations(d).some(function (r) { return r.tags[REVIEW]; });
       }
-      el.classList.toggle('ogm-review', on);
-    });
+      if (el.classList.contains('ogm-review') !== on) el.classList.toggle('ogm-review', on);
+    }
   }
   function setHighlight(on) {
     highlight = on;
@@ -169,7 +180,8 @@
     try { localStorage.setItem('ogm-review-highlight', on ? '1' : '0'); } catch (e) { /* private mode */ }
     if (on) markDrawn();
   }
-  context.map().on('drawn.ogmreview', function () { if (highlight) markDrawn(); });
+  // iD reports every frame of a pan or zoom as a partial drawing ({full: false}); only whole redraws count here
+  context.map().on('drawn.ogmreview', function (e) { if (!e || e.full !== false) scheduleMark(); });
   reviewBtn.addEventListener('click', function () { setHighlight(!highlight); });
 
   // the selected elements that still carry the tag, and their unchecked multipolygons
@@ -189,7 +201,7 @@
     checkedBtn.disabled = !(context.mode() && context.mode().id === 'select' && reviewTargets().length);
   }
   context.on('enter.lmreview', updateChecked);
-  context.history().on('change.lmreview', function () { updateChecked(); if (highlight) markDrawn(); });
+  context.history().on('change.lmreview', function () { updateChecked(); scheduleMark(); });
 
   function markChecked() {
     var ids = reviewTargets();

@@ -22,7 +22,7 @@ Also served: the GTADB map tiles as background (build/gtadb-tiles, from
 tools/gtadb_tiles.py, enlarged on the fly beyond zoom 18), and iD,
 Leaflet and two small libraries from build/id (osm/fetch_id.sh).
 """
-import argparse, json, mimetypes, os, re, socket, sys, threading, time, urllib.parse
+import argparse, contextlib, json, mimetypes, os, re, socket, sys, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -45,7 +45,12 @@ EDITOR_HOST = os.environ.get('OGM_EDITOR_HOST', '')              # e.g. editor.o
 # the reverse proxies whose X-Forwarded-* headers are believed (Traefik)
 TRUSTED_PROXIES = {a.strip() for a in os.environ.get('OGM_TRUSTED_PROXIES', '').split(',') if a.strip()}
 BRAND = pages.BRAND                    # what iD calls the map instead of OpenStreetMap
-LOCK = threading.RLock()
+# Each request thread has its own database connection (osmdb.ThreadDB), so
+# reads no longer wait for each other; SQLite serialises the writes. LOCK used
+# to put every request in one queue and is kept only as an empty block; WRITE
+# keeps uploads one at a time (api.last_dirty belongs to the upload running).
+LOCK = contextlib.nullcontext()
+WRITE = threading.Lock()
 DB = None
 MAP = None                             # tiles.Tiles: the vector tiles of the map
 EXPORT_DIR = None                      # osm/export.py --gzip: the nightly downloads
@@ -65,6 +70,28 @@ def branded_locale(path):
         text = re.sub(r'(?<![/.\w])openstreetmap\.org(?![/\w])', BRAND, text)
         _locales[path] = text.encode('utf-8')
     return _locales[path]
+
+
+# crawlers read the pages about the project, not the millions of element,
+# changeset and user pages, the API or the tiles (the data is in /db/)
+ROBOTS = """User-agent: *
+Disallow: /api/
+Disallow: /node/
+Disallow: /way/
+Disallow: /relation/
+Disallow: /changeset/
+Disallow: /user/
+Disallow: /history
+Disallow: /edit
+Disallow: /review/
+Disallow: /vt/
+Disallow: /tiles/
+Disallow: /dem/
+Disallow: /oauth2/
+Disallow: /login
+Disallow: /signup
+Disallow: /forgot
+"""
 
 
 CAPABILITIES = {
@@ -240,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); p = u.path; q = urllib.parse.parse_qs(u.query)
         try:
             if p == '/healthz': return self.send(200, 'ok', 'text/plain')
+            if p == '/robots.txt': return self.send(200, ROBOTS, 'text/plain; charset=utf-8')
             # one site, one host: www. goes to the main host, editor. to /edit there
             # (a login cookie belongs to a single host)
             h = self.host()
@@ -619,8 +647,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, 'The parameter bbox is required and must be min_lon,min_lat,max_lon,max_lat', 'text/plain')
             if (b[2] - b[0]) * (b[3] - b[1]) > CAPABILITIES['api']['area']['maximum']:
                 return self.send(400, 'The area is too large', 'text/plain')
-            with LOCK: els = api.map_bbox(*b)
-            return self.send(200, {'version': '0.6', 'generator': BRAND, 'elements': els})
+            els = api.map_bbox_json(*b)
+            return self.send(200, '{"version": "0.6", "generator": ' + json.dumps(BRAND) + ', "elements": ' + els + '}')
         m = re.fullmatch(r'/api/0\.6/(nodes|ways|relations)(\.json)?', p)
         if m:
             kind = m.group(1)[:-1]
@@ -655,13 +683,16 @@ class Handler(BaseHTTPRequestHandler):
         if not u: return self.unauthorized()
         if not auth.can_edit(u): return self.unconfirmed()
         cs = int(m.group(1)); text = self.body()
-        with LOCK:
-            row = DB.execute('SELECT closed, user_id FROM changesets WHERE id = ?', (cs,)).fetchone()
-            if not row: return self.send(404, 'Changeset not found', 'text/plain')
-            if row[1] != u['id']: return self.send(409, "The user doesn't own that changeset", 'text/plain')
-            if row[0]: return self.send(409, f'The changeset {cs} was closed at {row[0]}', 'text/plain')
+        with WRITE:
             DB.execute('BEGIN IMMEDIATE')
             try:
+                row = DB.execute('SELECT closed, user_id FROM changesets WHERE id = ?', (cs,)).fetchone()
+                err = (None if row and row[1] == u['id'] and not row[0] else
+                       (404, 'Changeset not found') if not row else
+                       (409, "The user doesn't own that changeset") if row[1] != u['id'] else
+                       (409, f'The changeset {cs} was closed at {row[0]}'))
+                if err:
+                    DB.execute('ROLLBACK'); return self.send(err[0], err[1], 'text/plain')
                 diff = api.upload(cs, text)
                 DB.execute('COMMIT')
                 dirty = list(api.last_dirty)
@@ -756,7 +787,8 @@ if __name__ == '__main__':
     a = ap.parse_args()
     if not os.path.exists(a.db): sys.exit(f'{a.db} not found: build it with tools/merge_world.py')
     if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
-    DB = osmdb.connect(a.db)
+    osmdb.connect(a.db).close()           # schema and migrations, once
+    DB = osmdb.ThreadDB(a.db)
     api.DB = DB
     EXPORT_DIR = os.environ.get('OGM_EXPORT') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'export')
     pages.EXPORT_DIR = EXPORT_DIR
