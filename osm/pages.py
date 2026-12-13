@@ -50,7 +50,7 @@ def layout(title, body, user=None, csrf='', head='', page_class=''):
 <body class="{page_class}">
 <header class="top">
   <a class="brand" href="/">{BRAND}</a>
-  <nav class="main"><a href="/edit" id="nav-edit">Edit</a><a href="/history">History</a><a href="/db/">Data</a><a href="/contact">Contact</a><a href="/copyright">Copyright</a><a href="/imprint" id="nav-imprint">Imprint</a></nav>
+  <nav class="main"><a href="/edit" id="nav-edit">Edit</a><a href="/history">History</a><a href="/db/">Data</a><a href="/contact">Contact</a><a href="/copyright">Copyright</a><a href="/imprint" id="nav-imprint">Imprint</a><a href="/privacy" id="nav-privacy">Privacy</a></nav>
   <nav class="user">{right}</nav>
 </header>
 {body}
@@ -148,7 +148,8 @@ def signup_page(form_csrf, error='', values=None):
   <label>Password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
   <label>Password again<input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
   <label class="check"><input type="checkbox" name="terms" value="1" required> I agree that what I add to the map is published under the
-    Open Database License (see the <a href="/copyright" target="_blank">copyright page</a>).</label>
+    Open Database License (see the <a href="/copyright" target="_blank">copyright page</a>), and that my edits are
+    published with my display name (see the <a href="/privacy" target="_blank">privacy policy</a>).</label>
   <button type="submit" class="button primary">Create account</button>
 </form>
 <p>Already have an account? <a href="/login">Log in</a>.</p>''')
@@ -328,7 +329,8 @@ mapping and tagging and to talk with other mappers.</li>
 <li><b>Mistakes on the map:</b> fix them yourself in the <a href="/edit">editor</a>, every account can edit.</li>
 </ul>
 <p>For everything else, and for legal matters, write to <a href="mailto:{c['email']}">{c['email']}</a>.
-The operator's full details are in the <a href="/imprint">imprint</a>.</p>''', user, csrf)
+The operator's full details are in the <a href="/imprint">imprint</a>, how the site handles your data in the
+<a href="/privacy">privacy policy</a>.</p>''', user, csrf)
 
 
 def imprint_page(user, csrf):
@@ -361,6 +363,78 @@ Take-Two Interactive and Rockstar Games; {BRAND} is a fan project and is not aff
 <h2>Consumer dispute resolution</h2>
 <p>The operator is neither willing nor obliged to take part in dispute resolution proceedings before a consumer
 arbitration board.</p>''', user, csrf)
+
+
+def privacy_page(user, csrf):
+    c = CONTACT
+    return form_page('Privacy policy', f'''
+<p class="muted">Datenschutzerklärung. As of December 2026.</p>
+<p>{BRAND} collects as little as it can: no analytics, no advertising, no tracking, and nothing is sold or passed on
+beyond what this page describes.</p>
+
+<h2>Who is responsible</h2>
+<p>The controller under the GDPR is {c['name']}, {c['street']}, {c['city']}, {c['country']},
+<a href="mailto:{c['email']}">{c['email']}</a> (see the <a href="/imprint">imprint</a>).</p>
+
+<h2>Visiting the site</h2>
+<p>The site runs on the operator's own servers. Requests reach them through Cloudflare (Cloudflare, Inc., USA), which
+protects the site against attacks and delivers it quickly. Cloudflare processes your IP address and the details of each
+request (page, time, browser) for this, as a processor on the operator's behalf; it is certified under the EU-US Data
+Privacy Framework. The operator's reverse proxy logs each request: the address it came from (behind Cloudflare usually a
+Cloudflare address), time, page, status, size and browser identification. These logs are kept for 14 days and used only to
+keep the site running and safe. Legal basis: legitimate interest in a secure, working site (Art. 6 (1) (f) GDPR).</p>
+<p>The map, its fonts and its background are all served by this site itself; looking at the map sends no request to
+anyone else.</p>
+
+<h2>Cookies and storage in your browser</h2>
+<ul>
+<li><code>ogm_session</code>: keeps you logged in, for 30 days or until you log out.</li>
+<li><code>ogm_form</code>: protects the forms against cross-site requests; deleted when you close the browser.</li>
+<li>Local storage: where you last looked at the map and which switches (3D, Unchecked) you turned on, and in the editor
+its own settings and your login for this browser. This stays on your device.</li>
+</ul>
+<p>All of this is needed for what you asked the site to do, so no consent is needed (§ 25 (2) no. 2 TDDDG).</p>
+
+<h2>Your account</h2>
+<p>To edit you create an account with a display name, an e-mail address and a password. The password is stored only as a
+salted hash (PBKDF2), the e-mail address is never shown to anyone and is used only to log in and to answer you. You may add
+a text about yourself to your profile. Legal basis: the contract of using the site (Art. 6 (1) (b) GDPR).</p>
+
+<h2>Your edits are public</h2>
+<p>Like OpenStreetMap, {BRAND} is an open database. Every change you save is published with your display name, its time and
+your comment, in the <a href="/history">history</a>, on your profile page and in the
+<a href="/db/">nightly database export</a> (also on GitHub, run by GitHub, Inc., USA, certified under the EU-US Data
+Privacy Framework), under the Open Database License. Your profile text is public too. Do not put personal details in your
+display name, comments or profile that you do not want to be public. Legal basis: Art. 6 (1) (b) GDPR; the history is kept
+because the licence requires that every change can be traced to its author.</p>
+
+<h2>The editor</h2>
+<p>The editor, iD, is the one OpenStreetMap uses. When it opens it loads its lists of tags and name suggestions from
+jsDelivr (cdn.jsdelivr.net), a public network for open-source files; when you type a tag value it asks taginfo
+(taginfo.openstreetmap.org) for suggestions, and when you search for a place it asks Nominatim (nominatim.openstreetmap.org),
+both run by the OpenStreetMap Foundation in the United Kingdom. These services see your IP address and the request, not
+your account. Further services (street-level photo layers and the like) are contacted only if you switch them on in the
+editor. Legal basis: Art. 6 (1) (f) GDPR, the interest in a working editor.</p>
+
+<h2>Contact</h2>
+<p>If you write by e-mail, your message and address are used only to answer you and deleted when the matter is closed,
+unless the law requires keeping them. The Discord server is a link to Discord (Discord Inc., USA); what you do there is
+covered by Discord's own privacy policy.</p>
+
+<h2>How long data is kept</h2>
+<p>Account data is kept as long as the account exists. Database backups are kept for 14 days, on the operator's own
+servers. Server logs are kept for 14 days.</p>
+
+<h2>Your rights</h2>
+<p>You have the right to access your data (Art. 15 GDPR), to have it corrected (Art. 16) or erased (Art. 17), to restrict
+its processing (Art. 18), to receive it in a portable format (Art. 20) and to object to processing based on legitimate
+interest (Art. 21). Write to <a href="mailto:{c['email']}">{c['email']}</a>. If you ask for your account to be deleted,
+your e-mail address, password and profile text are removed and your display name is replaced with a neutral one; your edits
+stay in the map and its history under that name, as the licence requires. Backups still hold the old data for up to
+14 days.</p>
+<p>You may also complain to a data protection authority, for example the one responsible for the operator:
+Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen, Kavalleriestraße 2–4, 40213 Düsseldorf,
+<a href="https://www.ldi.nrw.de">ldi.nrw.de</a>.</p>''', user, csrf)
 
 
 def copyright_page(user, csrf):

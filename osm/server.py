@@ -253,6 +253,10 @@ class Handler(BaseHTTPRequestHandler):
                 m = re.fullmatch(r'/dem/(\d+)/(\d+)/(\d+)\.png', p)
                 f = m and os.path.join(MAP.terrain_dir, 'dem', *m.groups()[:2], m.group(3) + '.png')
                 return self.file(f) if f and os.path.isfile(f) else self.send(204, b'', 'image/png')
+            if p.startswith('/fonts/'):                    # MapLibre's glyph ranges (osm/fetch_id.sh)
+                f = self.under(os.path.join(VENDOR, 'fonts'), urllib.parse.unquote(p[len('/fonts/'):]))
+                if not f or not os.path.isfile(f): return self.send(404, 'no such glyphs', 'text/plain')
+                return self.send(200, open(f, 'rb').read(), 'application/x-protobuf', {'Cache-Control': 'public, max-age=2592000'})
             if p.startswith('/maplibre/'):
                 f = self.under(MAPLIBRE, p[len('/maplibre/'):])
                 return self.file(f) if f else self.send(404, 'not found', 'text/plain')
@@ -318,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/contact': return self.html(pages.contact_page(user, csrf))
         if p == '/imprint': return self.html(pages.imprint_page(user, csrf))
         if p in ('/impressum', '/legal'): return self.redirect('/imprint')
+        if p == '/privacy': return self.html(pages.privacy_page(user, csrf))
+        if p == '/datenschutz': return self.redirect('/privacy')
         m = re.fullmatch(r'/changeset/(\d+)', p)
         if m:
             page = max(0, int(arg('page', '0') or 0)); per = 200

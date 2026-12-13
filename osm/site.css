@@ -85,7 +85,7 @@ body.page-edit #id-container { position: absolute; top: 48px; left: 0; right: 0;
   main.home .map-pane { flex: none; height: 65vh; min-height: 320px; }
   main.split .map-pane { flex: none; height: 50vh; min-height: 280px; order: -1; }
   main.home .side, main.split .detail { width: auto; border: 0; }
-  header.top nav.main a:not(#nav-edit):not(#nav-imprint) { display: none; }
+  header.top nav.main a:not(#nav-edit):not(#nav-imprint):not(#nav-privacy) { display: none; }
 }
 
 .map-toggle {

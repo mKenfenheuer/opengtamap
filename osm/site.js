@@ -121,7 +121,7 @@
     color.push('#e8e4dc');
     return {
       version: 8,
-      glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+      glyphs: origin + '/fonts/{fontstack}/{range}.pbf',            // served here (osm/fetch_id.sh), no third party
       sources: {
         ogm: { type: 'vector', tiles: [origin + '/vt/{z}/{x}/{y}.pbf'], minzoom: 10, maxzoom: 16,
           attribution: '© <a href="/copyright">OpenGTAMap contributors</a> (ODbL)' },

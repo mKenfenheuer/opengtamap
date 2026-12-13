@@ -10,9 +10,14 @@
     python3 osm/admin.py rename OLD_NAME NEW_NAME
     python3 osm/admin.py reset-link NAME [--base https://opengtamap.org]
                                                      # one-time link (24 h) to set the password
+    python3 osm/admin.py erase NAME                  # delete an account's personal data (on request)
 
 Safe to run while the server is running (SQLite in WAL mode). Suspending
-logs the account out everywhere.
+logs the account out everywhere. Erasing (as the privacy policy promises on
+request) removes the e-mail address, password, profile text, sessions and
+tokens and replaces the display name with deleted_user_ID; the account's
+edits stay in the map and its history, as the ODbL needs them, under that
+name. Backups still hold the old data for up to 14 days.
 """
 import argparse, os, sys
 
@@ -25,7 +30,7 @@ import osmdb, auth, api, tiles
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
-    ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link', 'apply'])
+    ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link', 'apply', 'erase'])
     ap.add_argument('--user')
     ap.add_argument('--comment', default='')
     ap.add_argument('--unless', metavar='KEY=VALUE', help='apply: do nothing if a visible way with this tag exists already')
@@ -81,6 +86,13 @@ def main():
         cache = os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache')
         n = tiles.Tiles(a.db, cache).invalidate(api.last_dirty) if os.path.isdir(cache) else 0
         print(f'changeset {cs} by {u["display_name"]}: {db.execute("SELECT num_changes FROM changesets WHERE id = ?", (cs,)).fetchone()[0]} changes, {n} map tiles to redraw')
+    elif a.command == 'erase':
+        u = need(a.args[0]); i = u['id']
+        db.execute("UPDATE users SET display_name = ?, email = NULL, pass_hash = NULL, description = '', status = 'deleted' WHERE id = ?",
+                   (f'deleted_user_{i}', i))
+        for table in ('sessions', 'access_tokens', 'oauth_codes', 'password_resets'):
+            db.execute(f'DELETE FROM {table} WHERE user_id = ?', (i,))
+        print(f'{u["display_name"]}: personal data erased, edits kept as deleted_user_{i}')
     elif a.command == 'rename':
         u = need(a.args[0]); new = a.args[1]
         if not auth.NAME_RE.match(new): sys.exit('Not a valid display name')

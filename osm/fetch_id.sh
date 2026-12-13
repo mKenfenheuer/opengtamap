@@ -28,4 +28,21 @@ tar xzf leaflet.tgz && rm leaflet.tgz
 mkdir -p "$DIR/maplibre" && cd "$DIR/maplibre"
 curl -sSL "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-$MAPLIBRE_VERSION.tgz" -o maplibre.tgz
 tar xzf maplibre.tgz && rm maplibre.tgz
+# the map's fonts (Noto Sans, SIL Open Font License), as glyph ranges for MapLibre: served by
+# the site itself, so that looking at the map sends no request to a third party
+mkdir -p "$DIR/fonts" && cd "$DIR/fonts"
+: > urls.txt
+for font in "Noto Sans Regular" "Noto Sans Bold"; do
+  mkdir -p "$font"
+  enc=$(printf '%s' "$font" | sed 's/ /%20/g')
+  i=0
+  while [ $i -lt 48 ]; do            # U+0000 to U+2FFF: Latin, Greek, Cyrillic, punctuation, symbols
+    r="$((i * 256))-$((i * 256 + 255))"
+    printf 'url = "https://demotiles.maplibre.org/font/%s/%s.pbf"\noutput = "%s/%s.pbf"\n' "$enc" "$r" "$font" "$r" >> urls.txt
+    i=$((i + 1))
+  done
+done
+curl -sS -Z --parallel-max 16 --fail-with-body -K urls.txt || true
+find . -name '*.pbf' -size -100c -delete; rm -f urls.txt
+[ "$(find . -name '*.pbf' | wc -l)" -ge 80 ] || { echo "map fonts missing" >&2; exit 1; }
 echo "iD $ID_VERSION, polygon-clipping $PC_VERSION, aes-js $AES_VERSION, Leaflet $LEAFLET_VERSION and MapLibre $MAPLIBRE_VERSION in $DIR"
