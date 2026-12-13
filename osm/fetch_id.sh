@@ -8,6 +8,10 @@ PC_VERSION=0.15.7
 AES_VERSION=3.1.2
 LEAFLET_VERSION=1.9.4
 MAPLIBRE_VERSION=5.24.1
+# iD's data, served by the site instead of from a CDN (the versions iD $ID_VERSION asks for)
+SCHEMA_VERSION=7.4.0
+OCI_VERSION=6.2.1
+WMF_VERSION=0.2.0
 DIR="$(cd "$(dirname "$0")/.." && pwd)/build/id"
 mkdir -p "$DIR/pc"
 cd "$DIR"
@@ -28,6 +32,18 @@ tar xzf leaflet.tgz && rm leaflet.tgz
 mkdir -p "$DIR/maplibre" && cd "$DIR/maplibre"
 curl -sSL "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-$MAPLIBRE_VERSION.tgz" -o maplibre.tgz
 tar xzf maplibre.tgz && rm maplibre.tgz
+# iD's tag presets and fields (ISC), the OSM community index (ISC) and the Wikipedia site list (MIT), which iD
+# would load from cdn.jsdelivr.net: inside iD's dist, English only (the editor runs in English)
+EXT="$DIR/package/dist/ext"
+mkdir -p "$EXT/schema" "$EXT/oci" "$EXT/wmf" && cd "$EXT"
+curl -sSL "https://registry.npmjs.org/@openstreetmap/id-tagging-schema/-/id-tagging-schema-$SCHEMA_VERSION.tgz" | tar xz -C schema --strip-components=1 \
+  package/package.json package/dist/presets.min.json package/dist/fields.min.json package/dist/preset_categories.min.json \
+  package/dist/preset_defaults.min.json package/dist/deprecated.min.json package/dist/discarded.min.json \
+  package/dist/translations/index.min.json package/dist/translations/en.min.json
+curl -sSL "https://registry.npmjs.org/osm-community-index/-/osm-community-index-$OCI_VERSION.tgz" | tar xz -C oci --strip-components=1 \
+  package/dist/json/defaults.min.json package/dist/json/featureCollection.min.json package/dist/json/resources.min.json
+curl -sSL "https://registry.npmjs.org/wmf-sitematrix/-/wmf-sitematrix-$WMF_VERSION.tgz" | tar xz -C wmf --strip-components=1 package/data/wikipedia.min.json
+[ -s schema/dist/presets.min.json ] && [ -s oci/dist/json/resources.min.json ] && [ -s wmf/data/wikipedia.min.json ] || { echo "iD data missing" >&2; exit 1; }
 # the map's fonts (Noto Sans, SIL Open Font License), as glyph ranges for MapLibre: served by
 # the site itself, so that looking at the map sends no request to a third party
 mkdir -p "$DIR/fonts" && cd "$DIR/fonts"

@@ -15,10 +15,34 @@
     else window.localStorage.removeItem(origin + 'oauth2_access_token');
   } catch (e) { /* private mode: iD asks to log in */ }
 
+  // Everything the editor loads comes from this site (osm/fetch_id.sh puts iD's tag presets and the like
+  // under /id/ext/), and the services that look at the real world are left out: search (Nominatim), tag
+  // suggestions (taginfo), brand names (NSI), street-level photos, Wikidata and Wikipedia. Leonida has none
+  // of them, and the editor contacts no one but this site.
+  var files = iD.fileFetcher.fileMap();
+  ['deprecated', 'discarded', 'preset_categories', 'preset_defaults'].forEach(function (k) { files[k] = 'ext/schema/dist/' + k + '.min.json'; });
+  files.preset_fields = 'ext/schema/dist/fields.min.json';
+  files.preset_presets = 'ext/schema/dist/presets.min.json';
+  files.presets_package = 'ext/schema/package.json';
+  files.locales_index_tagging = 'ext/schema/dist/translations/index.min.json';
+  files.locale_tagging_en = 'ext/schema/dist/translations/en.min.json';
+  files.oci_defaults = 'ext/oci/dist/json/defaults.min.json';
+  files.oci_features = 'ext/oci/dist/json/featureCollection.min.json';
+  files.oci_resources = 'ext/oci/dist/json/resources.min.json';
+  files.wmf_sitematrix = 'ext/wmf/data/wikipedia.min.json';
+  // the only background: the GTA VI map (iD's own list of real-world imagery would ask Bing for metadata)
+  iD.fileFetcher.cache().imagery = [{ id: 'gtadb', name: 'GTA VI map (GTADB)', type: 'tms', default: true, best: true,
+    template: origin + '/tiles/{zoom}/{x}/{y}.jpg', zoomExtent: [0, 22],
+    attribution: { text: 'GTA VI Map Tiles (CC BY 4.0), map.gtadb.org', url: 'https://map.gtadb.org' } }];
+  ['geocoder', 'taginfo', 'nsi', 'osmose', 'mapillary', 'kartaview', 'vegbilder', 'streetside', 'mapilio', 'panoramax',
+   'wikidata', 'wikipedia', 'osmWikibase', 'maprules'].forEach(function (k) { delete iD.services[k]; });
+  iD.localizer.preferredLocaleCodes('en');
+
   // Default view (downtown Vice City) and the background, unless the link says otherwise.
   var q = iD.utilStringQs(window.location.hash);
   if (!q.map) q.map = '17.00/-0.00135/-0.00572';
-  if (!q.background) q.background = 'custom:' + origin + '/tiles/{zoom}/{x}/{y}.jpg';
+  if (!q.background || q.background.indexOf('custom:') === 0) q.background = 'gtadb';
+  if (q.locale) delete q.locale;
   window.location.replace('#' + iD.utilQsString(q, true));
 
   var context = iD.coreContext()

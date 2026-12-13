@@ -383,8 +383,8 @@ request (page, time, browser) for this, as a processor on the operator's behalf;
 Privacy Framework. The operator's reverse proxy logs each request: the address it came from (behind Cloudflare usually a
 Cloudflare address), time, page, status, size and browser identification. These logs are kept for 14 days and used only to
 keep the site running and safe. Legal basis: legitimate interest in a secure, working site (Art. 6 (1) (f) GDPR).</p>
-<p>The map, its fonts and its background are all served by this site itself; looking at the map sends no request to
-anyone else.</p>
+<p>The map, its fonts and its background, and the editor with everything it needs, are served by this site itself;
+using them sends no request to anyone else.</p>
 
 <h2>Cookies and storage in your browser</h2>
 <ul>
@@ -409,12 +409,10 @@ display name, comments or profile that you do not want to be public. Legal basis
 because the licence requires that every change can be traced to its author.</p>
 
 <h2>The editor</h2>
-<p>The editor, iD, is the one OpenStreetMap uses. When it opens it loads its lists of tags and name suggestions from
-jsDelivr (cdn.jsdelivr.net), a public network for open-source files; when you type a tag value it asks taginfo
-(taginfo.openstreetmap.org) for suggestions, and when you search for a place it asks Nominatim (nominatim.openstreetmap.org),
-both run by the OpenStreetMap Foundation in the United Kingdom. These services see your IP address and the request, not
-your account. Further services (street-level photo layers and the like) are contacted only if you switch them on in the
-editor. Legal basis: Art. 6 (1) (f) GDPR, the interest in a working editor.</p>
+<p>The editor, iD, is the one OpenStreetMap uses, set up so that it talks only to this site: its tag presets, fields and
+background are served from here, and the services it uses on openstreetmap.org that look at the real world (place search,
+tag suggestions, brand names, street-level photos, Wikidata and Wikipedia) are switched off. Links in its help panel lead to
+other sites only when you click them.</p>
 
 <h2>Contact</h2>
 <p>If you write by e-mail, your message and address are used only to answer you and deleted when the matter is closed,
