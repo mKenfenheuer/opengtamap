@@ -4,12 +4,32 @@ services:
     image: ${OGM_IMAGE:-opengtamap:local}
     build: .
     restart: unless-stopped
-    ports:
-      - "0.0.0.0:8810:8800"
     environment:
       OGM_CANONICAL_HOST: "opengtamap.org"
       OGM_EDITOR_HOST: "editor.opengtamap.org"
-      # Traefik: its X-Forwarded-* and Cloudflare's CF-Connecting-IP are believed
+      # this network's gateway: its X-Forwarded-* and Cloudflare's
+      # CF-Connecting-IP are believed
+      OGM_TRUSTED_PROXIES: "172.31.250.1"
     volumes:
-      # leonida.db (the map, with users and history) and gtadb-tiles/
+      # leonida.db (the map, with users and history), gtadb-tiles/, terrain/,
+      # the database export and the vector tile cache
       - /mnt/opengtamap/data:/data
+    networks:
+      - web
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "opengtamap-web"
+      traefik.http.routers.opengtamap.rule: "Host(`opengtamap.org`) || Host(`www.opengtamap.org`) || Host(`editor.opengtamap.org`)"
+      traefik.http.routers.opengtamap.entrypoints: "websecure"
+      traefik.http.routers.opengtamap.tls.certresolver: "le"
+      traefik.http.routers.opengtamap.tls.domains[0].main: "opengtamap.org"
+      traefik.http.routers.opengtamap.tls.domains[0].sans: "www.opengtamap.org,editor.opengtamap.org"
+      traefik.http.services.opengtamap.loadbalancer.server.port: "8800"
+
+networks:
+  web:
+    name: opengtamap-web
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+          gateway: 172.31.250.1
