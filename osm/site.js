@@ -17,6 +17,15 @@
   // route shields in the usual American shapes, drawn on demand (map 'styleimagemissing'):
   // "shield-<kind>-<digits>", 1 to 3 digits set the width
   function drawShield(id) {
+    if (id === 'icon-parking') {                         // a car park: white P on blue, as on openstreetmap.org
+      var cp = document.createElement('canvas'), rp = 2, sp = 18; cp.width = cp.height = sp * rp;
+      var gp = cp.getContext('2d'); gp.scale(rp, rp);
+      gp.beginPath(); if (gp.roundRect) gp.roundRect(1, 1, sp - 2, sp - 2, 3); else gp.rect(1, 1, sp - 2, sp - 2);
+      gp.fillStyle = '#2f6fd6'; gp.fill(); gp.strokeStyle = '#ffffff'; gp.lineWidth = 1.2; gp.stroke();
+      gp.fillStyle = '#ffffff'; gp.font = 'bold 12px -apple-system, Helvetica, Arial, sans-serif'; gp.textAlign = 'center'; gp.textBaseline = 'middle';
+      gp.fillText('P', sp / 2, sp / 2 + 0.5);
+      return { width: sp * rp, height: sp * rp, data: gp.getImageData(0, 0, sp * rp, sp * rp).data };
+    }
     var m = /^shield-(\w+)-(\d)$/.exec(id);
     if (!m) return null;
     var kind = m[1], digits = +m[2], r = 2;
@@ -113,7 +122,7 @@
       ['residential', '#e0dfdf'], ['commercial', '#f2dad9'], ['industrial', '#ebdbe8'], ['military', '#f3e3dd'],
       ['farmland', '#eef0d5'], ['grass', '#cdebb0'], ['scrub', '#c8d7ab'], ['wood', '#add19e'], ['wetland', '#d6e8d0'],
       ['park', '#c8facc'], ['golf', '#def6c0'], ['pitch', '#aae0cb'], ['cemetery', '#aacbaf'], ['sand', '#f5e9c6'],
-      ['rock', '#eee5dc'], ['airport', '#e9e7e2'], ['parking', '#eeeeee'], ['pedestrian', '#dddde8'],
+      ['rock', '#eee5dc'], ['airport', '#e9e7e2'], ['parking', '#e3e1ec'], ['pedestrian', '#dddde8'],
       ['school', '#ffffe5'], ['hospital', '#ffffe5']
     ];
     var color = ['match', ['get', 'class']];
@@ -171,6 +180,11 @@
         .concat(reviewLayers())
         .concat([
           // in 3D (the 3D button), buildings rise from zoom 15.5: their height, or a standard height by kind and size
+          // car parks over the roads, so a strip of street-side parking beside a road stays visible
+          { id: 'parking-fill', type: 'fill', source: 'ogm', 'source-layer': 'landuse', minzoom: 15, filter: ['==', ['get', 'class'], 'parking'],
+            paint: { 'fill-color': '#d9d7e8', 'fill-opacity': 0.85 } },
+          { id: 'parking-line', type: 'line', source: 'ogm', 'source-layer': 'landuse', minzoom: 15, filter: ['==', ['get', 'class'], 'parking'],
+            paint: { 'line-color': '#8f8cb3', 'line-width': zoomed([15, 0.5, 18, 1.5]) } },
           { id: 'building-3d', type: 'fill-extrusion', source: 'ogm', 'source-layer': 'building', minzoom: 15, layout: { visibility: 'none' },
           paint: { 'fill-extrusion-color': ['case', ['has', 'estimated'], '#d9d0c9', '#cfc3b8'],
             'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 15, 0, 16, ['coalesce', ['get', 'render_height'], 8]],
@@ -202,8 +216,11 @@
             layout: { 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'ele']], ' m'], 'text-font': FONT,
               'text-size': 10, 'symbol-spacing': 400 },
             paint: { 'text-color': '#8a6a40', 'text-halo-color': '#f2efe9', 'text-halo-width': 1.5 } },
-          { id: 'poi', type: 'circle', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['!', ['has', 'area']],
+          { id: 'poi', type: 'circle', source: 'ogm', 'source-layer': 'poi', minzoom: 15,
+            filter: ['all', ['!', ['has', 'area']], ['!=', ['get', 'class'], 'parking']],
             paint: { 'circle-radius': 4, 'circle-color': '#8a5a2b', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5 } },
+          { id: 'poi-parking', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['==', ['get', 'class'], 'parking'],
+            layout: { 'icon-image': 'icon-parking', 'icon-size': ['interpolate', ['linear'], ['zoom'], 15, 0.75, 18, 1], 'icon-allow-overlap': false } },
           { id: 'poi-label', type: 'symbol', source: 'ogm', 'source-layer': 'poi', minzoom: 15, filter: ['has', 'name'],
             layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top' },
             paint: { 'text-color': '#6b4a26', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },

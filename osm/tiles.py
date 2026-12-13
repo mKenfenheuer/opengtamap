@@ -31,7 +31,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 9                       # bump when the layers change: the cache starts afresh
+SCHEMA = 10                      # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -424,6 +424,10 @@ class Tiles:
             add('place', poly.representative_point(), {'class': t['place'], 'name': t['name'], 'rank': PLACE_RANK[t['place']]})
         elif t.get('name') and z >= 15 and (is_water(t) or landuse_class(t) in ('park', 'wood', 'golf', 'cemetery', 'airport')):
             add('poi', poly.representative_point(), {'class': landuse_class(t) or 'water', 'name': t['name'], 'area': 1})
+        if t.get('amenity') == 'parking' and z >= 15:              # a P for every car park, named or not
+            props = {'class': 'parking', 'area': 1}
+            if t.get('parking'): props['parking'] = t['parking']
+            add('poi', poly.representative_point(), name_props(t, props))
 
     def line(self, t, ln, z, add):
         hw = t.get('highway')

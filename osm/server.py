@@ -263,7 +263,9 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith('/tiles/'):
                 m = re.fullmatch(r'/tiles/(\d+)/(\d+)/(\d+)\.jpg', p)
                 return self.tile(*map(int, m.groups())) if m else self.send(404, 'not found', 'text/plain')
-            if p == '/favicon.ico': return self.send(204, b'', 'image/x-icon')
+            if p in ('/favicon.ico', '/favicon.svg', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png'):
+                ctype = {'ico': 'image/x-icon', 'svg': 'image/svg+xml', 'png': 'image/png'}[p.rsplit('.', 1)[1]]
+                return self.send(200, open(os.path.join(HERE, 'icons', p[1:]), 'rb').read(), ctype, {'Cache-Control': 'public, max-age=604800'})
             if p in ('/site.css', '/site.js', '/editor.js', '/editor.css', '/subtle-shim.js'): return self.file(os.path.join(HERE, p[1:]))
             if p == '/aes.js': return self.file(AESJS)
             if p == '/polygon-clipping.js': return self.file(POLYCLIP)

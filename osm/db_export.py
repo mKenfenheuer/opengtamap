@@ -146,6 +146,7 @@ def browse(out):
         page = f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenGTAMap database: /{html.escape(rel)}</title>
+<link rel="icon" href="{SITE}/favicon.svg" type="image/svg+xml"><link rel="icon" href="{SITE}/favicon.ico" sizes="48x48">
 <style>body{{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;color:#222}}
 table{{border-collapse:collapse;width:100%}}td{{padding:.25rem .75rem .25rem 0;border-bottom:1px solid #eee}}td.n{{text-align:right;white-space:nowrap}}
 a{{color:#2f5fd0;text-decoration:none}}a:hover{{text-decoration:underline}}.muted{{color:#666}}</style></head>
