@@ -48,8 +48,9 @@ python ml/map_windows.py build/ml/map/win          # 2048 px windows, 1792 px ap
 # on a GPU machine: SAM-Road and area_infer.py per window -> roads/, areas/
 python ml/map_merge.py build/ml/map                # roads.geojson, areas.geojson
 python ml/map_preview.py build/ml/map build/ml/map/preview
+python osm/snapshot.py leonida.db                  # a SQLite copy of the map, for the scripts here
 python ml/map_import.py leonida.db build/ml/map build/ml/import.osc.gz
-python osm/admin.py --db leonida.db apply build/ml/import.osc.gz --user "OpenGTAMap import" --comment "..."
+python osm/admin.py apply build/ml/import.osc.gz --user "OpenGTAMap import" --comment "..."
 ```
 
 - `refine.py` straightens SAM-Road's graph: it snaps the lines to the

@@ -23,6 +23,9 @@ for a cold cache after a deploy or an import.
 """
 import hashlib, json, math, os, sqlite3, sys, threading, time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osmdb
+
 import mapbox_vector_tile
 import numpy as np
 import shapely
@@ -147,6 +150,19 @@ def name_props(tags, out):
     return out
 
 
+def invalidate(cache, boxes):
+    """Deletes the cached tiles in cache that these (minlat, maxlat, minlon, maxlon) boxes touch."""
+    n = 0
+    for b in boxes:
+        pad = 30 / 111320                         # wide lines and labels reach past an element
+        minlat, maxlat, minlon, maxlon = b[0] - pad, b[1] + pad, b[2] - pad, b[3] + pad
+        for z in range(MINZOOM, MAXZOOM + 1):
+            for x, y in tiles_for_box(minlat, maxlat, minlon, maxlon, z):
+                try: os.remove(os.path.join(cache, str(z), str(x), f'{y}.pbf')); n += 1
+                except FileNotFoundError: pass
+    return n
+
+
 # ---------- the renderer ----------
 
 class Terrain:
@@ -169,9 +185,12 @@ class Terrain:
 
 
 class Tiles:
-    def __init__(self, db_path, cache_dir, terrain_dir=None):
-        self.db_path = db_path
-        if terrain_dir is None: terrain_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'terrain')
+    def __init__(self, db, cache_dir, terrain_dir=None):
+        """db: the database (osmdb.PG), or the path of a SQLite copy of the
+        map (the scripts in ml/)."""
+        self.shared = None if isinstance(db, str) else db
+        self.db_path = db if isinstance(db, str) else None
+        if terrain_dir is None: terrain_dir = os.path.join(os.path.dirname(os.path.abspath(self.db_path or '.')), 'terrain')
         self.terrain_dir = terrain_dir
         self.terrain = Terrain(terrain_dir)
         self.cache = cache_dir
@@ -193,6 +212,7 @@ class Tiles:
         self.land_simple = {}
 
     def db(self):
+        if self.shared is not None: return self.shared
         c = getattr(self.local, 'db', None)
         if c is None:
             c = sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, check_same_thread=False)
@@ -220,15 +240,7 @@ class Tiles:
 
     def invalidate(self, boxes):
         """Deletes the cached tiles that these (minlat, maxlat, minlon, maxlon) boxes touch."""
-        n = 0
-        for b in boxes:
-            pad = 30 / 111320                         # wide lines and labels reach past an element
-            minlat, maxlat, minlon, maxlon = b[0] - pad, b[1] + pad, b[2] - pad, b[3] + pad
-            for z in range(MINZOOM, MAXZOOM + 1):
-                for x, y in tiles_for_box(minlat, maxlat, minlon, maxlon, z):
-                    try: os.remove(self.path(z, x, y)); n += 1
-                    except FileNotFoundError: pass
-        return n
+        return invalidate(self.cache, boxes)
 
     def prewarm(self, upto=MAXZOOM):
         """Renders every tile of the map up to zoom `upto` that is not cached yet."""
@@ -255,9 +267,8 @@ class Tiles:
             if sig == self.land_sig: return self.land, self.land_tree
             ids = [r[0] for r in rows]
             nds, loc = {}, {}
-            for i in range(0, len(ids), 900):
-                ch = ids[i:i + 900]
-                for w, n, lon, lat in db.execute(f'SELECT wn.way_id, wn.node_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id IN ({",".join("?" * len(ch))}) ORDER BY wn.way_id, wn.seq', ch):
+            for cond, args in osmdb.in_ids(db, 'wn.way_id', ids):
+                for w, n, lon, lat in db.execute(f'SELECT wn.way_id, wn.node_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE {cond} ORDER BY wn.way_id, wn.seq', args):
                     nds.setdefault(w, []).append(n); loc[n] = (lon, lat)
             # join the ways end to end into rings
             by_start = {}
@@ -335,17 +346,15 @@ class Tiles:
             if z >= 14 or (z >= 12 and p.get('index')): add('contour', g, dict(p))
 
         # ways that reach into the tile
-        way_ids = [r[0] for r in db.execute('SELECT id FROM way_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
-                                            (q[1], q[0], q[3], q[2]))]
+        cond, args = osmdb.boxes_touching(db, 'b', *q)
+        way_ids = [r[0] for r in db.execute(f'SELECT b.id FROM way_box b WHERE {cond} ORDER BY b.id', args)]
         tags, coords = {}, {}
-        for i in range(0, len(way_ids), 900):
-            ch = way_ids[i:i + 900]
-            for w, t in db.execute(f'SELECT id, tags FROM ways WHERE visible = 1 AND tags IS NOT NULL AND id IN ({",".join("?" * len(ch))})', ch):
+        for cond, args in osmdb.in_ids(db, 'id', way_ids):
+            for w, t in db.execute(f'SELECT id, tags FROM ways WHERE visible = 1 AND tags IS NOT NULL AND {cond} ORDER BY id', args):
                 tags[w] = json.loads(t)
         keep = [w for w, t in tags.items() if self.wanted_way(t, z)]
-        for i in range(0, len(keep), 900):
-            ch = keep[i:i + 900]
-            for w, lon, lat in db.execute(f'SELECT wn.way_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE wn.way_id IN ({",".join("?" * len(ch))}) ORDER BY wn.way_id, wn.seq', ch):
+        for cond, args in osmdb.in_ids(db, 'wn.way_id', keep):
+            for w, lon, lat in db.execute(f'SELECT wn.way_id, n.lon, n.lat FROM way_nodes wn JOIN nodes n ON n.id = wn.node_id WHERE {cond} ORDER BY wn.way_id, wn.seq', args):
                 coords.setdefault(w, []).append((lon, lat))
         for w in keep:
             c = coords.get(w)
@@ -361,8 +370,8 @@ class Tiles:
                 self.line(t, LineString(pts), z, marked(t))
 
         # multipolygons and boundaries
-        rel_ids = [r[0] for r in db.execute('SELECT id FROM relation_box WHERE minlat <= ? AND maxlat >= ? AND minlon <= ? AND maxlon >= ?',
-                                            (q[1], q[0], q[3], q[2]))]
+        cond, args = osmdb.boxes_touching(db, 'b', *q)
+        rel_ids = [r[0] for r in db.execute(f'SELECT b.id FROM relation_box b WHERE {cond} ORDER BY b.id', args)]
         for r_id in rel_ids:
             row = db.execute('SELECT tags FROM relations WHERE id = ? AND visible = 1', (r_id,)).fetchone()
             if not row or not row[0]: continue
@@ -377,9 +386,8 @@ class Tiles:
                         add('boundary', LineString(merc(c)), {'admin_level': int(t.get('admin_level', 8)) if str(t.get('admin_level', '8')).isdigit() else 8})
 
         # points
-        for n_id, lon, lat, t in db.execute('''SELECT n.id, n.lon, n.lat, n.tags FROM node_box b JOIN nodes n ON n.id = b.id
-                                                WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ?
-                                                AND n.visible = 1 AND n.tags IS NOT NULL''', (minlat, maxlat, minlon, maxlon)):
+        join, cond, args = osmdb.nodes_inside(db, 'n', minlat, maxlat, minlon, maxlon)
+        for n_id, lon, lat, t in db.execute(f'SELECT n.id, n.lon, n.lat, n.tags FROM nodes n {join} WHERE {cond} AND n.tags IS NOT NULL ORDER BY n.id', args):
             t = json.loads(t)
             p = Point(merc([(lon, lat)])[0])
             self.point(t, p, z, layers)
@@ -488,6 +496,8 @@ class Tiles:
 
 
 if __name__ == '__main__':
-    # python3 osm/tiles.py prewarm DB CACHE_DIR [TERRAIN_DIR]: render every tile not cached yet
+    # python3 osm/tiles.py prewarm DB CACHE_DIR [TERRAIN_DIR]: render every tile not cached yet;
+    # DB is - for the PostgreSQL database (OGM_DATABASE_URL), or the path of a SQLite copy
     if len(sys.argv) >= 4 and sys.argv[1] == 'prewarm':
-        Tiles(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None).prewarm()
+        db = osmdb.connect(None, max_size=2) if sys.argv[2] == '-' else sys.argv[2]
+        Tiles(db, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None).prewarm()

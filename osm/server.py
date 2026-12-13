@@ -12,7 +12,7 @@ It works like openstreetmap.org on a small scale:
   the user of the page; it talks to the API below, as do other OSM editors
   that log in with OAuth 2 (JOSM, for example);
 - /api/0.6/ is the OpenStreetMap API 0.6 for map data, changesets, users and
-  history (api.py), backed by the SQLite database (osmdb.py);
+  history (api.py), backed by the PostgreSQL database (osmdb.py);
 - /history, /changeset/N, /node|way|relation/N and /user/NAME show who
   changed what, with every earlier version of every element;
 - /vt/{z}/{x}/{y}.pbf is the map itself, as vector tiles rendered from the
@@ -45,10 +45,11 @@ EDITOR_HOST = os.environ.get('OGM_EDITOR_HOST', '')              # e.g. editor.o
 # the reverse proxies whose X-Forwarded-* headers are believed (Traefik)
 TRUSTED_PROXIES = {a.strip() for a in os.environ.get('OGM_TRUSTED_PROXIES', '').split(',') if a.strip()}
 BRAND = pages.BRAND                    # what iD calls the map instead of OpenStreetMap
-# Each request thread has its own database connection (osmdb.ThreadDB), so
-# reads no longer wait for each other; SQLite serialises the writes. LOCK used
-# to put every request in one queue and is kept only as an empty block; WRITE
-# keeps uploads one at a time (api.last_dirty belongs to the upload running).
+# Each request takes a database connection from the pool (osmdb.PG) and gives
+# it back when it is answered, so requests run side by side. LOCK used to put
+# every request in one queue and is kept only as an empty block; WRITE keeps
+# this process's uploads one at a time (api.last_dirty belongs to the upload
+# running), and osmdb.PG.write() those of every process.
 LOCK = contextlib.nullcontext()
 WRITE = threading.Lock()
 DB = None
@@ -120,7 +121,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- plumbing ----------
 
+    def handle_one_request(self):
+        try: super().handle_one_request()
+        finally:
+            if DB: DB.release()
+
     def send(self, code, body, ctype='application/json; charset=utf-8', headers=None):
+        if DB: DB.release()            # the answer is ready: the connection can serve others while it is sent
         if isinstance(body, (dict, list)): body = json.dumps(body)
         if isinstance(body, str): body = body.encode()
         self.send_response(code)
@@ -337,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.page_get(p, q)
         except Exception as e:
             import traceback; traceback.print_exc()
-            return self.send(500, str(e), 'text/plain')
+            return self.send(500, 'Internal server error', 'text/plain')     # the details go to the log only
 
     def page_get(self, p, q):
         user, csrf, stok = self.session()
@@ -391,7 +398,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/history':
             before = arg('before')
             with LOCK:
-                rs = api.rows('SELECT * FROM changesets WHERE (? IS NULL OR id < ?) ORDER BY id DESC LIMIT 50', (before, before))
+                if before and before.isdigit():
+                    rs = api.rows('SELECT * FROM changesets WHERE id < ? ORDER BY id DESC LIMIT 50', (int(before),))
+                else:
+                    rs = api.rows('SELECT * FROM changesets ORDER BY id DESC LIMIT 50')
                 items = [api.changeset_json(r) for r in rs]
             return self.html(pages.history_page(user, csrf, items, items[-1]['id'] if len(items) == 50 else None))
         if p == '/copyright': return self.html(pages.copyright_page(user, csrf))
@@ -424,7 +434,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 who = auth.user_by(DB, display_name=name)
                 if not who: return self.html(pages.error_page(user, csrf, 404, 'No such user.'), 404)
-                rs = api.rows('SELECT * FROM changesets WHERE user_id = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT 50', (who['id'], before, before))
+                if before and before.isdigit():
+                    rs = api.rows('SELECT * FROM changesets WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 50', (who['id'], int(before)))
+                else:
+                    rs = api.rows('SELECT * FROM changesets WHERE user_id = ? ORDER BY id DESC LIMIT 50', (who['id'],))
                 items = [api.changeset_json(r) for r in rs]
                 n, ch = DB.execute('SELECT COUNT(*), COALESCE(SUM(num_changes), 0) FROM changesets WHERE user_id = ?', (who['id'],)).fetchone()
             return self.html(pages.user_page(user, csrf, who, items, items[-1]['id'] if len(items) == 50 else None, {'changesets': n, 'changes': ch}))
@@ -467,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.page_post(p)
         except Exception as e:
             import traceback; traceback.print_exc()
-            return self.send(500, str(e), 'text/plain')
+            return self.send(500, 'Internal server error', 'text/plain')     # the details go to the log only
 
     def page_post(self, p):
         f = self.form()
@@ -684,24 +697,18 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.can_edit(u): return self.unconfirmed()
         cs = int(m.group(1)); text = self.body()
         with WRITE:
-            DB.execute('BEGIN IMMEDIATE')
             try:
-                row = DB.execute('SELECT closed, user_id FROM changesets WHERE id = ?', (cs,)).fetchone()
-                err = (None if row and row[1] == u['id'] and not row[0] else
-                       (404, 'Changeset not found') if not row else
-                       (409, "The user doesn't own that changeset") if row[1] != u['id'] else
-                       (409, f'The changeset {cs} was closed at {row[0]}'))
-                if err:
-                    DB.execute('ROLLBACK'); return self.send(err[0], err[1], 'text/plain')
-                diff = api.upload(cs, text)
-                DB.execute('COMMIT')
+                with DB.write():
+                    row = DB.execute('SELECT closed, user_id FROM changesets WHERE id = ?', (cs,)).fetchone()
+                    if not row: raise api.Conflict(404, 'Changeset not found')
+                    if row[1] != u['id']: raise api.Conflict(409, "The user doesn't own that changeset")
+                    if row[0]: raise api.Conflict(409, f'The changeset {cs} was closed at {row[0]}')
+                    diff = api.upload(cs, text)
                 dirty = list(api.last_dirty)
             except api.Conflict as c:
-                DB.execute('ROLLBACK'); return self.send(c.code, str(c), 'text/plain')
+                return self.send(c.code, str(c), 'text/plain')
             except ET.ParseError as e:
-                DB.execute('ROLLBACK'); return self.send(400, f'Cannot parse the upload: {e}', 'text/plain')
-            except Exception:
-                DB.execute('ROLLBACK'); raise
+                return self.send(400, f'Cannot parse the upload: {e}', 'text/plain')
         n = MAP.invalidate(dirty)
         print(f'{osmdb.now()} {u["display_name"]} saved changeset {cs} ({n} map tiles to redraw)', flush=True)
         return self.send(200, diff, 'text/xml; charset=utf-8')
@@ -719,8 +726,9 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/0.6/changeset/create':
                 if not auth.can_edit(u): return self.unconfirmed()
                 with LOCK:
-                    cur = DB.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?)', (json.dumps(tags), osmdb.now(), u['id']))
-                return self.send(200, str(cur.lastrowid), 'text/plain; charset=utf-8')
+                    cs = DB.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?) RETURNING id',
+                                    (json.dumps(tags), osmdb.now(), u['id'])).fetchone()[0]
+                return self.send(200, str(cs), 'text/plain; charset=utf-8')
             m = re.fullmatch(r'/api/0\.6/changeset/(\d+)(/close)?', p)
             if m:
                 cs = int(m.group(1))
@@ -746,7 +754,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, 'not found', 'text/plain')
         except Exception as e:
             import traceback; traceback.print_exc()
-            return self.send(500, str(e), 'text/plain')
+            return self.send(500, 'Internal server error', 'text/plain')     # the details go to the log only
 
     # ---------- tiles ----------
 
@@ -783,25 +791,27 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=int(os.environ.get('OGM_PORT', 8800)))
     ap.add_argument('--host', default='0.0.0.0')
-    ap.add_argument('--db', default=os.environ.get('OGM_DB') or os.path.join(HERE, 'leonida.db'))
+    ap.add_argument('--db', default=None, help='the PostgreSQL database (default: OGM_DATABASE_URL, or libpq\'s PG* variables)')
+    ap.add_argument('--data', default=os.environ.get('OGM_DATA') or HERE,
+                    help='the folder with the export, the tile cache, terrain/ and the review scores')
     a = ap.parse_args()
-    if not os.path.exists(a.db): sys.exit(f'{a.db} not found: build it with tools/merge_world.py')
     if not all(os.path.isdir(d) for d in (ID_DIST, LEAFLET, MAPLIBRE)): sys.exit(f'iD, Leaflet or MapLibre not found in {VENDOR}: run osm/fetch_id.sh')
-    osmdb.connect(a.db).close()           # schema and migrations, once
-    DB = osmdb.ThreadDB(a.db)
+    DB = osmdb.connect(a.db, max_size=int(os.environ.get('OGM_DB_CONNECTIONS', 40)))
     api.DB = DB
-    EXPORT_DIR = os.environ.get('OGM_EXPORT') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'export')
+    data = os.path.abspath(a.data)
+    EXPORT_DIR = os.environ.get('OGM_EXPORT') or os.path.join(data, 'export')
     pages.EXPORT_DIR = EXPORT_DIR
-    discord.WEBHOOK_FILE = os.path.join(os.path.dirname(os.path.abspath(a.db)), 'discord_webhook.url')
-    api.SCORES_PATH = os.environ.get('OGM_REVIEW_SCORES') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'review_score.json')
-    MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'),
-                      os.environ.get('OGM_TERRAIN') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'terrain'))
+    discord.WEBHOOK_FILE = os.path.join(data, 'discord_webhook.url')
+    api.SCORES_PATH = os.environ.get('OGM_REVIEW_SCORES') or os.path.join(data, 'review_score.json')
+    MAP = tiles.Tiles(DB, os.environ.get('OGM_VT_CACHE') or os.path.join(data, 'vt-cache'),
+                      os.environ.get('OGM_TERRAIN') or os.path.join(data, 'terrain'))
     # render the whole map ahead, so no visitor waits for a cold cache after a
     # deploy or an import (tiles already cached are skipped); in a process of
     # its own at low priority, so the site and the API stay quick meanwhile
     import subprocess
-    subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'tiles.py'), 'prewarm', a.db, MAP.cache, MAP.terrain_dir],
-                     preexec_fn=lambda: os.nice(15))
+    env = dict(os.environ, OGM_DATABASE_URL=a.db) if a.db else None
+    subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'tiles.py'), 'prewarm', '-', MAP.cache, MAP.terrain_dir],
+                     preexec_fn=lambda: os.nice(15), env=env)
     srv = Server((a.host, a.port), Handler)
     print(f'{BRAND}: http://{lan_address()}:{a.port}/  (and http://localhost:{a.port}/)', flush=True)
     srv.serve_forever()

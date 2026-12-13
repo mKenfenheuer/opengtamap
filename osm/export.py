@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Exports the edited map from osm/leonida.db.
+"""Exports the edited map from the database.
 
-    python3 osm/export.py [--db osm/leonida.db] [--out build/osm] [--gzip]
+    python3 osm/export.py [--db POSTGRESQL_URL] [--out build/osm] [--gzip]
 
 Writes two files:
 - leonida.osm: OpenStreetMap XML, the input for the vector tile build
   (tilemaker or planetiler read it after `osmium cat leonida.osm -o leonida.osm.pbf`);
 - leonida.geojson: every tagged feature as GeoJSON (points, lines, polygons;
   multipolygon relations assembled), for quick looks and scripts.
-Deleted entities are left out. Safe to run while the editor is running.
+Deleted entities are left out. Safe to run while the editor is running: it
+reads the database as it was when the export began.
 With --gzip both end up compressed (leonida.osm.gz, leonida.geojson.gz),
 each replacing the last one only once it is complete: the server offers
 them for download (/download/, linked on the copyright page).
@@ -24,37 +25,50 @@ import osmdb
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
+    ap.add_argument('--db', default=None, help='the PostgreSQL database (default: OGM_DATABASE_URL)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'osm'))
     ap.add_argument('--gzip', action='store_true')
     a = ap.parse_args()
-    write(a.db, a.out, a.gzip)
+    write(osmdb.connect(a.db, max_size=2), a.out, a.gzip)
 
 
-def write(db_path, out, gz=False):
-    """leonida.osm and leonida.geojson (or, with gz, .osm.gz and .geojson.gz) in out."""
+def write(db, out, gz=False):
+    """leonida.osm and leonida.geojson (or, with gz, .osm.gz and .geojson.gz) in
+    out, from the database db (osmdb.PG) as it is when this begins."""
     os.makedirs(out, exist_ok=True)
-    db = osmdb.connect(db_path)
+    with db.snapshot():
+        _write(db, out)
+    if gz:
+        import gzip, shutil
+        for name in ('leonida.osm', 'leonida.geojson'):
+            src = f'{out}/{name}'
+            # no time stamp in the gzip header: the same map gives the same file (git sees no change)
+            with open(src, 'rb') as fi, open(src + '.gz.part', 'wb') as raw, \
+                 gzip.GzipFile(filename='', mode='wb', compresslevel=6, fileobj=raw, mtime=0) as fo: shutil.copyfileobj(fi, fo)
+            os.replace(src + '.gz.part', src + '.gz'); os.remove(src)
+
+
+def _write(db, out):
     tagx = lambda t: ''.join(f'<tag k={quoteattr(k)} v={quoteattr(v)}/>' for k, v in osmdb.tags_of(t).items())
 
     loc = {}
     with open(f'{out}/leonida.osm', 'w') as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="Leonida Mapper">\n')
-        for i, lat, lon, v, ts, t in db.execute('SELECT id, lat, lon, version, timestamp, tags FROM nodes WHERE visible = 1 ORDER BY id'):
+        for i, lat, lon, v, ts, t in db.stream('SELECT id, lat, lon, version, timestamp, tags FROM nodes WHERE visible = 1 ORDER BY id'):
             loc[i] = (lon, lat)
             f.write(f'<node id="{i}" version="{v}" timestamp="{ts}" lat="{lat}" lon="{lon}"' + (f'>{tagx(t)}</node>\n' if t else '/>\n'))
         nds = {}
-        for w, n in db.execute('SELECT way_id, node_id FROM way_nodes ORDER BY way_id, seq'):
+        for w, n in db.stream('SELECT way_id, node_id FROM way_nodes ORDER BY way_id, seq'):
             nds.setdefault(w, []).append(n)
         ways = {}
-        for i, v, ts, t in db.execute('SELECT id, version, timestamp, tags FROM ways WHERE visible = 1 ORDER BY id'):
+        for i, v, ts, t in db.stream('SELECT id, version, timestamp, tags FROM ways WHERE visible = 1 ORDER BY id'):
             ways[i] = (nds.get(i, []), osmdb.tags_of(t))
             f.write(f'<way id="{i}" version="{v}" timestamp="{ts}">' + ''.join(f'<nd ref="{n}"/>' for n in nds.get(i, [])) + tagx(t) + '</way>\n')
         mem = {}
-        for r, ty, ref, role in db.execute('SELECT relation_id, type, ref, role FROM relation_members ORDER BY relation_id, seq'):
+        for r, ty, ref, role in db.stream('SELECT relation_id, type, ref, role FROM relation_members ORDER BY relation_id, seq'):
             mem.setdefault(r, []).append((ty, ref, role))
         rels = {}
-        for i, v, ts, t in db.execute('SELECT id, version, timestamp, tags FROM relations WHERE visible = 1 ORDER BY id'):
+        for i, v, ts, t in db.stream('SELECT id, version, timestamp, tags FROM relations WHERE visible = 1 ORDER BY id'):
             rels[i] = (mem.get(i, []), osmdb.tags_of(t))
             f.write(f'<relation id="{i}" version="{v}" timestamp="{ts}">'
                     + ''.join(f'<member type="{ty}" ref="{ref}" role={quoteattr(role)}/>' for ty, ref, role in mem.get(i, []))
@@ -69,7 +83,7 @@ def write(db_path, out, gz=False):
     feats = []
     def coords(ns): return [loc[n] for n in ns if n in loc]
     in_rel = {ref for ms, _ in rels.values() for ty, ref, _ in ms if ty == 'way'}
-    for i, (_, t) in ((i, (None, osmdb.tags_of(t))) for i, t in db.execute('SELECT id, tags FROM nodes WHERE visible = 1 AND tags IS NOT NULL')):
+    for i, (_, t) in ((i, (None, osmdb.tags_of(t))) for i, t in db.stream('SELECT id, tags FROM nodes WHERE visible = 1 AND tags IS NOT NULL ORDER BY id')):
         feats.append({'type': 'Feature', 'id': f'n{i}', 'properties': t, 'geometry': mapping(Point(loc[i]))})
     for i, (ns, t) in ways.items():
         if not t: continue
@@ -94,14 +108,6 @@ def write(db_path, out, gz=False):
     json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{out}/leonida.geojson', 'w'))
     print(f'{len(loc)} nodes, {len(ways)} ways, {len(rels)} relations -> {out}/leonida.osm')
     print(f'{len(feats)} features -> {out}/leonida.geojson')
-    if gz:
-        import gzip, shutil
-        for name in ('leonida.osm', 'leonida.geojson'):
-            src = f'{out}/{name}'
-            # no time stamp in the gzip header: the same map gives the same file (git sees no change)
-            with open(src, 'rb') as fi, open(src + '.gz.part', 'wb') as raw, \
-                 gzip.GzipFile(filename='', mode='wb', compresslevel=6, fileobj=raw, mtime=0) as fo: shutil.copyfileobj(fi, fo)
-            os.replace(src + '.gz.part', src + '.gz'); os.remove(src)
 
 
 if __name__ == '__main__':

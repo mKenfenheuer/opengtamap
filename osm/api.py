@@ -1,6 +1,6 @@
 """Reading and writing the map the way the OpenStreetMap API 0.6 does.
 
-server.py sets DB and calls these under its lock. Elements come out in the
+server.py sets DB (osmdb.PG); admin.py sets it for apply. Elements come out in the
 API's JSON form; uploads are osmChange documents and return a diffResult.
 """
 import json
@@ -14,15 +14,12 @@ last_dirty = []          # boxes (minlat, maxlat, minlon, maxlon) the last uploa
 
 
 def rows(sql, args=()):
-    cur = DB.execute(sql, args); cols = [c[0] for c in cur.description]
+    cur = DB.execute(sql, args); cols = [getattr(c, 'name', None) or c[0] for c in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def in_list(col, ids):
-    ids = list(ids)
-    for i in range(0, len(ids), 900):
-        chunk = ids[i:i + 900]
-        yield f'{col} IN ({",".join("?" * len(chunk))})', chunk
+    return osmdb.in_ids(DB, col, ids)
 
 
 # ---------- users ----------
@@ -106,9 +103,8 @@ def map_bbox(minlon, minlat, maxlon, maxlat):
     """Everything in a box, the way GET /api/0.6/map answers it: the nodes in
     it, every way using one of them with all its nodes, and every relation
     using any of these."""
-    node_ids = {r[0] for r in DB.execute(
-        'SELECT b.id FROM node_box b JOIN nodes n ON n.id = b.id WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ? AND n.visible = 1',
-        (minlat, maxlat, minlon, maxlon))}
+    join, cond, args = osmdb.nodes_inside(DB, 'n', minlat, maxlat, minlon, maxlon)
+    node_ids = {r[0] for r in DB.execute(f'SELECT n.id FROM nodes n {join} WHERE {cond}', args)}
     way_ids = set()
     for cond, args in in_list('node_id', node_ids):
         way_ids |= {r[0] for r in DB.execute(f'SELECT DISTINCT way_id FROM way_nodes WHERE {cond}', args)}
@@ -130,53 +126,52 @@ def map_bbox(minlon, minlat, maxlon, maxlat):
 
 
 # GET /api/0.6/map in one statement: the same elements as map_bbox(), each
-# assembled as JSON by SQLite. The sqlite3 module lets other threads run while
-# SQLite works, so the editor's tiles are built side by side on every core;
-# in Python they took turns.
+# assembled as JSON by PostgreSQL, which also finds the nodes in the box
+# through the index on their positions.
 MAP_SQL = """
-WITH bn(id) AS (SELECT b.id FROM node_box b JOIN nodes n ON n.id = b.id
-                WHERE b.minlat >= :s AND b.maxlat <= :n AND b.minlon >= :w AND b.maxlon <= :e AND n.visible = 1),
-     vw(id) AS (SELECT DISTINCT wn.way_id FROM bn JOIN way_nodes wn ON wn.node_id = bn.id
-                JOIN ways w ON w.id = wn.way_id WHERE w.visible = 1),
-     an(id) AS (SELECT id FROM bn UNION SELECT wn.node_id FROM vw JOIN way_nodes wn ON wn.way_id = vw.id),
-     r1(id) AS (SELECT m.relation_id FROM bn JOIN relation_members m ON m.type = 'node' AND m.ref = bn.id
-                UNION SELECT m.relation_id FROM vw JOIN relation_members m ON m.type = 'way' AND m.ref = vw.id),
-     r2(id) AS (SELECT id FROM r1 UNION
-                SELECT m.relation_id FROM r1 JOIN relation_members m ON m.type = 'relation' AND m.ref = r1.id),
+WITH bn AS (SELECT n.id FROM nodes n
+            WHERE n.visible = 1 AND point(n.lon, n.lat) <@ box(point(:w, :s), point(:e, :n))),
+     vw AS (SELECT DISTINCT wn.way_id AS id FROM bn JOIN way_nodes wn ON wn.node_id = bn.id
+            JOIN ways w ON w.id = wn.way_id WHERE w.visible = 1),
+     an AS (SELECT id FROM bn UNION SELECT wn.node_id FROM vw JOIN way_nodes wn ON wn.way_id = vw.id),
+     r1 AS (SELECT m.relation_id AS id FROM bn JOIN relation_members m ON m.type = 'node' AND m.ref = bn.id
+            UNION SELECT m.relation_id FROM vw JOIN relation_members m ON m.type = 'way' AND m.ref = vw.id),
+     r2 AS (SELECT id FROM r1 UNION
+            SELECT m.relation_id FROM r1 JOIN relation_members m ON m.type = 'relation' AND m.ref = r1.id),
      raw(k, j, tags) AS (
-       SELECT 0, CASE WHEN n.visible
-                   THEN json_object('type', 'node', 'id', n.id, 'lat', n.lat, 'lon', n.lon, 'timestamp', n.timestamp,
-                                    'version', n.version, 'changeset', n.changeset,
-                                    'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1))
-                   ELSE json_object('type', 'node', 'id', n.id, 'timestamp', n.timestamp, 'version', n.version,
-                                    'changeset', n.changeset, 'visible', json('false'),
-                                    'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)) END, n.tags
+       -- nodes are most of it: their JSON is put together as text, which is quicker
+       SELECT 0, '{"type": "node", "id": ' || n.id
+                 || CASE WHEN n.visible = 1 THEN ', "lat": ' || n.lat || ', "lon": ' || n.lon ELSE '' END
+                 || ', "timestamp": "' || n.timestamp || '", "version": ' || n.version || ', "changeset": ' || n.changeset
+                 || CASE WHEN n.visible = 1 THEN '' ELSE ', "visible": false' END
+                 || ', "user": ' || to_json(COALESCE(u.display_name, :sys))::text || ', "uid": ' || COALESCE(u.id, 1) || '}', n.tags
          FROM an JOIN nodes n ON n.id = an.id
          LEFT JOIN changesets c ON c.id = n.changeset LEFT JOIN users u ON u.id = c.user_id
        UNION ALL
-       SELECT 1, json_object('type', 'way', 'id', w.id,
-                             'nodes', json((SELECT json_group_array(node_id ORDER BY seq) FROM way_nodes WHERE way_id = w.id)),
-                             'timestamp', w.timestamp, 'version', w.version, 'changeset', w.changeset,
-                             'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)), w.tags
+       SELECT 1, json_build_object('type', 'way', 'id', w.id,
+                                   'nodes', COALESCE((SELECT json_agg(node_id ORDER BY seq) FROM way_nodes WHERE way_id = w.id), '[]'),
+                                   'timestamp', w.timestamp, 'version', w.version, 'changeset', w.changeset,
+                                   'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1))::text, w.tags
          FROM vw JOIN ways w ON w.id = vw.id
          LEFT JOIN changesets c ON c.id = w.changeset LEFT JOIN users u ON u.id = c.user_id
        UNION ALL
-       SELECT 2, json_object('type', 'relation', 'id', r.id,
-                             'members', json((SELECT json_group_array(json_object('type', type, 'ref', ref, 'role', role) ORDER BY seq)
-                                                FROM relation_members WHERE relation_id = r.id)),
-                             'timestamp', r.timestamp, 'version', r.version, 'changeset', r.changeset,
-                             'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1)), r.tags
+       SELECT 2, json_build_object('type', 'relation', 'id', r.id,
+                                   'members', COALESCE((SELECT json_agg(json_build_object('type', type, 'ref', ref, 'role', role) ORDER BY seq)
+                                                        FROM relation_members WHERE relation_id = r.id), '[]'),
+                                   'timestamp', r.timestamp, 'version', r.version, 'changeset', r.changeset,
+                                   'user', COALESCE(u.display_name, :sys), 'uid', COALESCE(u.id, 1))::text, r.tags
          FROM r2 JOIN relations r ON r.id = r2.id
          LEFT JOIN changesets c ON c.id = r.changeset LEFT JOIN users u ON u.id = c.user_id
          WHERE r.visible = 1)
-SELECT COALESCE('[' || group_concat(CASE WHEN tags IS NULL OR tags IN ('', '{}') THEN j
-                                         ELSE json_set(j, '$.tags', json(tags)) END, ',' ORDER BY k) || ']', '[]')
+-- the tags (JSON text already) go in as they are, before the closing brace
+SELECT COALESCE('[' || string_agg(CASE WHEN tags IS NULL OR tags IN ('', '{}') THEN j
+                                       ELSE left(j, -1) || ', "tags": ' || tags || '}' END, ',' ORDER BY k) || ']', '[]')
   FROM raw
 """
 
 
 def map_bbox_json(minlon, minlat, maxlon, maxlat):
-    """map_bbox() as JSON text (the elements array), built by SQLite."""
+    """map_bbox() as JSON text (the elements array), built by PostgreSQL."""
     return DB.execute(MAP_SQL, {'s': minlat, 'n': maxlat, 'w': minlon, 'e': maxlon, 'sys': osmdb.SYSTEM_USER}).fetchone()[0]
 
 
@@ -227,13 +222,13 @@ def archive(kind, i):
     """Copies an element's current version into its history table, before an
     edit replaces it."""
     if kind == 'node':
-        DB.execute('INSERT OR IGNORE INTO node_history SELECT id, version, lat, lon, visible, tags, changeset, timestamp FROM nodes WHERE id = ?', (i,))
+        DB.execute('INSERT INTO node_history SELECT id, version, lat, lon, visible, tags, changeset, timestamp FROM nodes WHERE id = ? ON CONFLICT DO NOTHING', (i,))
     elif kind == 'way':
         nds = [r[0] for r in DB.execute('SELECT node_id FROM way_nodes WHERE way_id = ? ORDER BY seq', (i,))]
-        DB.execute('INSERT OR IGNORE INTO way_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM ways WHERE id = ?', (json.dumps(nds), i))
+        DB.execute('INSERT INTO way_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM ways WHERE id = ? ON CONFLICT DO NOTHING', (json.dumps(nds), i))
     else:
         mem = [list(r) for r in DB.execute('SELECT type, ref, role FROM relation_members WHERE relation_id = ? ORDER BY seq', (i,))]
-        DB.execute('INSERT OR IGNORE INTO relation_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM relations WHERE id = ?', (json.dumps(mem), i))
+        DB.execute('INSERT INTO relation_history SELECT id, version, visible, tags, changeset, timestamp, ? FROM relations WHERE id = ? ON CONFLICT DO NOTHING', (json.dumps(mem), i))
 
 
 # ---------- changesets ----------
@@ -256,16 +251,25 @@ def changeset_row(i):
 
 def changeset_contents(cs, limit=500, offset=0):
     """(kind, id, version, action) of what a changeset did, by kind and id.
-    Each table is read in index order and the two of a kind merged, so a
-    page of an import with a million elements needs no sort of them all."""
-    import heapq, itertools
-    def kind_rows(kind):
-        cur = DB.execute(f'SELECT id, version, visible FROM {kind}s WHERE changeset = ? ORDER BY id', (cs,))
-        old = DB.execute(f'SELECT id, version, visible FROM {kind}_history WHERE changeset = ? ORDER BY id, version', (cs,))
-        for i, v, vis in heapq.merge(cur, old):
-            yield kind, i, v, 'delete' if not vis else 'create' if v == 1 else 'modify'
-    every = itertools.chain.from_iterable(kind_rows(k) for k in sorted(KINDS))
-    return list(itertools.islice(every, offset, offset + limit))
+    Each kind's current and earlier versions are read in index order only up
+    to the page asked for, so the first pages of an import with a million
+    elements need no sort of them all."""
+    out = []
+    for kind in sorted(KINDS):
+        if len(out) >= limit: break
+        n = offset + limit - len(out)                # each table read in index order only as far as the page reaches
+        got = DB.execute(f'''SELECT id, version, visible FROM (
+                                (SELECT id, version, visible FROM {kind}s WHERE changeset = ? ORDER BY id, version LIMIT ?)
+                                UNION ALL
+                                (SELECT id, version, visible FROM {kind}_history WHERE changeset = ? ORDER BY id, version LIMIT ?)) x
+                              ORDER BY id, version LIMIT ? OFFSET ?''', (cs, n, cs, n, limit - len(out), offset)).fetchall()
+        if got: offset = 0
+        elif offset:                                 # all of this kind lie before the page
+            n = DB.execute(f'''SELECT (SELECT COUNT(*) FROM {kind}s WHERE changeset = ?)
+                                    + (SELECT COUNT(*) FROM {kind}_history WHERE changeset = ?)''', (cs, cs)).fetchone()[0]
+            offset = max(0, offset - n)
+        out += [(kind, i, v, 'delete' if not vis else 'create' if v == 1 else 'modify') for i, v, vis in got]
+    return out
 
 
 # ---------- writing ----------
@@ -308,8 +312,9 @@ def upload(cs, xml_text):
             if not (-90 <= lat <= 90 and -180 <= lon <= 180): raise Conflict(400, f'Node {i} is outside the world')
             if create: DB.execute('INSERT INTO nodes (id, lat, lon, version, visible, tags, changeset, timestamp) VALUES (?,?,?,?,1,?,?,?)', (i, lat, lon, ver, tj, cs, ts))
             else: DB.execute('UPDATE nodes SET lat=?, lon=?, version=?, visible=1, tags=?, changeset=?, timestamp=? WHERE id=?', (lat, lon, ver, tj, cs, ts, i))
-            DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
-            DB.execute('INSERT INTO node_box VALUES (?,?,?,?,?)', (i, lat, lat, lon, lon))
+            if not osmdb.is_pg(DB):                 # SQLite keeps the positions in an R-tree of their own
+                DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
+                DB.execute('INSERT INTO node_box VALUES (?,?,?,?,?)', (i, lat, lat, lon, lon))
             grow(lat, lon)
         elif kind == 'way':
             nds = [real('node', nd.get('ref')) for nd in el.findall('nd')]
@@ -323,6 +328,8 @@ def upload(cs, xml_text):
             DB.executemany('INSERT INTO way_nodes VALUES (?,?,?)', [(i, s, n) for s, n in enumerate(nds)])
             for n in nds[::max(1, len(nds) // 20)] + nds[-1:]: grow_node(n)
         else:
+            if any(m.get('type') not in KINDS for m in el.findall('member')):
+                raise Conflict(400, f'Relation {i}: a member must be a node, way or relation')
             mem = [(m.get('type'), real(m.get('type'), m.get('ref')), m.get('role') or '') for m in el.findall('member')]
             for t, r, _ in mem:
                 v = DB.execute(f'SELECT visible FROM {t}s WHERE id = ?', (r,)).fetchone()
@@ -348,7 +355,7 @@ def upload(cs, xml_text):
             if action == 'create':
                 old = int(el.get('id'))
                 # ids are never reused, not even those of deleted elements
-                new = DB.execute(f'SELECT MAX(COALESCE((SELECT MAX(id) FROM {kind}s), 0), COALESCE((SELECT MAX(id) FROM {kind}_history), 0)) + 1').fetchone()[0]
+                new = DB.execute(f'SELECT GREATEST(COALESCE((SELECT MAX(id) FROM {kind}s), 0), COALESCE((SELECT MAX(id) FROM {kind}_history), 0)) + 1').fetchone()[0]
                 placeholder[kind][old] = new
                 write(kind, new, el, 1, True)
                 touched[kind].add(new)
@@ -373,7 +380,7 @@ def upload(cs, xml_text):
                 archive(kind, i)
                 touched[kind].add(i)
                 DB.execute(f'UPDATE {kind}s SET visible = 0, version = ?, changeset = ?, timestamp = ? WHERE id = ?', (row[0] + 1, cs, ts, i))
-                if kind == 'node': DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
+                if kind == 'node' and not osmdb.is_pg(DB): DB.execute('DELETE FROM node_box WHERE id = ?', (i,))
                 result.append((kind, int(el.get('id')), None, None))
     # extents of everything that changed shape, for the map tiles
     ways = set(touched['way'])
@@ -394,8 +401,8 @@ def upload(cs, xml_text):
     last_dirty = dirty
     changed = sum(1 for r in result)
     if box[0] is not None:
-        DB.execute('''UPDATE changesets SET min_lat = MIN(COALESCE(min_lat, :a), :a), max_lat = MAX(COALESCE(max_lat, :b), :b),
-                      min_lon = MIN(COALESCE(min_lon, :c), :c), max_lon = MAX(COALESCE(max_lon, :d), :d) WHERE id = :cs''',
+        DB.execute('''UPDATE changesets SET min_lat = LEAST(COALESCE(min_lat, :a), :a), max_lat = GREATEST(COALESCE(max_lat, :b), :b),
+                      min_lon = LEAST(COALESCE(min_lon, :c), :c), max_lon = GREATEST(COALESCE(max_lon, :d), :d) WHERE id = :cs''',
                    {'a': box[0], 'b': box[1], 'c': box[2], 'd': box[3], 'cs': cs})
     DB.execute('UPDATE changesets SET num_changes = num_changes + ? WHERE id = ?', (changed, cs))
     out = ET.Element('diffResult', version='0.6', generator='OpenGTAMap')
@@ -495,9 +502,9 @@ def review_next(lat, lon, exclude=(), order='near'):
     while True:
         best = None
         for kind, table in (('way', 'way_box'), ('relation', 'relation_box')):
+            cond, args = osmdb.boxes_touching(DB, 'b', lat - d, lat + d, lon - d, lon + d)
             for i, a, b, c, e in DB.execute(f'''SELECT x.id, b.minlat, b.maxlat, b.minlon, b.maxlon FROM {table} b JOIN {kind}s x ON x.id = b.id
-                                              WHERE b.maxlat >= ? AND b.minlat <= ? AND b.maxlon >= ? AND b.minlon <= ?
-                                              AND x.visible = 1 AND x.tags LIKE ?''', (lat - d, lat + d, lon - d, lon + d, REVIEW_LIKE)):
+                                              WHERE {cond} AND x.visible = 1 AND x.tags LIKE ?''', (*args, REVIEW_LIKE)):
                 key = kind[0] + str(i)
                 if key in ex: continue
                 clat, clon = (a + b) / 2, (c + e) / 2
@@ -517,9 +524,9 @@ def review_sure(minlon, minlat, maxlon, maxlat, limit=2000):
     scores = review_scores()
     out = []
     for kind, table in (('way', 'way_box'), ('relation', 'relation_box')):
+        cond, args = osmdb.boxes_inside(DB, 'b', minlat, maxlat, minlon, maxlon)
         for (i,) in DB.execute(f'''SELECT x.id FROM {table} b JOIN {kind}s x ON x.id = b.id
-                                   WHERE b.minlat >= ? AND b.maxlat <= ? AND b.minlon >= ? AND b.maxlon <= ?
-                                   AND x.visible = 1 AND x.tags LIKE ?''', (minlat, maxlat, minlon, maxlon, REVIEW_LIKE)):
+                                   WHERE {cond} AND x.visible = 1 AND x.tags LIKE ? ORDER BY x.id''', (*args, REVIEW_LIKE)):
             key = kind[0] + str(i)
             if scores.get(key, [0])[0] >= SURE: out.append(key)
             if len(out) >= limit: return out

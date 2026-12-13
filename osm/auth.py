@@ -42,12 +42,12 @@ def check_password(pw, stored):
 def user_by(db, **kw):
     (col, val), = kw.items()
     if col in ('display_name', 'email'):
-        row = db.execute(f'SELECT * FROM users WHERE lower({col}) = lower(?)', (val,)).fetchone()
+        cur = db.execute(f'SELECT * FROM users WHERE lower({col}) = lower(?)', (val,))
     else:
-        row = db.execute('SELECT * FROM users WHERE id = ?', (val,)).fetchone()
+        cur = db.execute('SELECT * FROM users WHERE id = ?', (val,))
+    row = cur.fetchone()
     if not row: return None
-    cols = [c[0] for c in db.execute('SELECT * FROM users LIMIT 0').description]
-    return dict(zip(cols, row))
+    return dict(zip([getattr(c, 'name', None) or c[0] for c in cur.description], row))
 
 
 def register(db, name, email, pw):
@@ -61,9 +61,9 @@ def register(db, name, email, pw):
     if user_by(db, display_name=name): return None, 'That display name is taken.'
     if user_by(db, email=email): return None, 'There is already an account with that email address.'
     first = not db.execute('SELECT 1 FROM users WHERE pass_hash IS NOT NULL LIMIT 1').fetchone()
-    cur = db.execute('INSERT INTO users (display_name, email, pass_hash, created, role) VALUES (?,?,?,?,?)',
-                     (name, email, hash_password(pw), osmdb.now(), 'admin' if first else 'user'))
-    return user_by(db, id=cur.lastrowid), None
+    i = db.execute('INSERT INTO users (display_name, email, pass_hash, created, role) VALUES (?,?,?,?,?) RETURNING id',
+                   (name, email, hash_password(pw), osmdb.now(), 'admin' if first else 'user')).fetchone()[0]
+    return user_by(db, id=i), None
 
 
 def login(db, name_or_email, pw):

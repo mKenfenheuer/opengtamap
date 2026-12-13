@@ -17,7 +17,8 @@ networkx, and the GTADB tiles in `source/gtadb`.
 
 ```sh
 python tools/build_world.py --workers 6   # every 512 m square: vectorise, derive roads, about an hour
-python tools/merge_world.py               # squares -> osm/leonida.db
+python tools/merge_world.py               # squares -> osm/leonida.db (SQLite)
+python osm/pg_import.py osm/leonida.db    # into an empty PostgreSQL database (OGM_DATABASE_URL)
 ```
 
 `build_world.py` writes one file per square to `build/world/cells/` and
@@ -162,8 +163,10 @@ python osm/export.py                       # build/osm/leonida.osm and leonida.g
 ```
 
 `leonida.osm` is plain OSM XML for the vector tile build (osmium, tilemaker,
-planetiler). The database itself (`leonida.db`, SQLite) is not committed;
-back it up or export it.
+planetiler). The database itself (PostgreSQL) is not in the repository;
+back it up with `pg_dump` or export it. `python osm/snapshot.py leonida.db`
+writes a SQLite copy of the map for the scripts in `ml/` (no e-mail
+addresses, passwords or sessions).
 
 ## Coordinates
 

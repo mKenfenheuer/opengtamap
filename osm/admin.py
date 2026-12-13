@@ -14,7 +14,8 @@
     python3 osm/admin.py confirm NAME                # count the account's e-mail address as confirmed
     python3 osm/admin.py mail-test ADDRESS           # send one test mail through the mail server, now
 
-Safe to run while the server is running (SQLite in WAL mode). Suspending
+Safe to run while the server is running. The database is PostgreSQL
+(OGM_DATABASE_URL, or libpq's PG* variables; --db overrides). Suspending
 logs the account out everywhere. Erasing (as the privacy policy promises on
 request) removes the e-mail address, password, profile text, sessions and
 tokens and replaces the display name with deleted_user_ID; the account's
@@ -31,7 +32,8 @@ import osmdb, auth, api, tiles
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
+    ap.add_argument('--db', default=None, help='the PostgreSQL database (default: OGM_DATABASE_URL)')
+    ap.add_argument('--data', default=os.environ.get('OGM_DATA') or HERE, help='the folder with vt-cache/ (map tiles to redraw)')
     ap.add_argument('command', choices=['users', 'role', 'suspend', 'unsuspend', 'reassign', 'rename', 'reset-link', 'apply', 'erase', 'confirm', 'mail-test'])
     ap.add_argument('--user')
     ap.add_argument('--comment', default='')
@@ -39,7 +41,7 @@ def main():
     ap.add_argument('--base', default='https://opengtamap.org')
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
-    db = osmdb.connect(a.db)
+    db = osmdb.connect(a.db, max_size=2)
     def need(name):
         u = auth.user_by(db, display_name=name)
         if not u: sys.exit(f'No account named {name!r}')
@@ -76,17 +78,13 @@ def main():
         else:
             text = open(path, encoding='utf-8').read()
         api.DB = db
-        db.execute('BEGIN IMMEDIATE')
-        try:
-            cs = db.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?)',
-                            (json.dumps({'comment': a.comment, 'created_by': 'OpenGTAMap admin.py'}), osmdb.now(), u['id'])).lastrowid
+        with db.write():
+            cs = db.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?) RETURNING id',
+                            (json.dumps({'comment': a.comment, 'created_by': 'OpenGTAMap admin.py'}), osmdb.now(), u['id'])).fetchone()[0]
             api.upload(cs, text)
             db.execute('UPDATE changesets SET closed = ? WHERE id = ?', (osmdb.now(), cs))
-            db.execute('COMMIT')
-        except Exception:
-            db.execute('ROLLBACK'); raise
-        cache = os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache')
-        n = tiles.Tiles(a.db, cache).invalidate(api.last_dirty) if os.path.isdir(cache) else 0
+        cache = os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.abspath(a.data), 'vt-cache')
+        n = tiles.invalidate(cache, api.last_dirty) if os.path.isdir(cache) else 0
         print(f'changeset {cs} by {u["display_name"]}: {db.execute("SELECT num_changes FROM changesets WHERE id = ?", (cs,)).fetchone()[0]} changes, {n} map tiles to redraw')
     elif a.command == 'erase':
         u = need(a.args[0]); i = u['id']

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The public database export: the whole map, every changeset, indexes.
 
-    python3 osm/db_export.py [--db osm/leonida.db] [--out build/db]
+    python3 osm/db_export.py [--db POSTGRESQL_URL] [--out build/db]
 
 Writes, and serves at /db/ (mirrored nightly to
 https://github.com/mKenfenheuer/opengtamap-db in the same layout):
@@ -208,12 +208,12 @@ git -C opengtamap-db fetch --depth 1 && git -C opengtamap-db reset --hard origin
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--db', default=os.path.join(HERE, 'leonida.db'))
+    ap.add_argument('--db', default=None, help='the PostgreSQL database (default: OGM_DATABASE_URL)')
     ap.add_argument('--out', default=os.path.join(os.path.dirname(HERE), 'build', 'db'))
     a = ap.parse_args()
     out = a.out
     os.makedirs(out, exist_ok=True)
-    db = osmdb.connect(a.db)
+    db = osmdb.connect(a.db, max_size=2)
     metas, new = [], 0
     for meta, wrote in changesets(db, out):
         if wrote: new += 1
@@ -221,7 +221,7 @@ def main():
     metas = sorted({m['id']: m for m in metas}.values(), key=lambda m: m['id'])
     last = metas[-1] if metas else None
     # the dump: everything the database holds now, so at least up to the last closed changeset
-    export.write(a.db, f'{out}/latest', gz=True)
+    export.write(db, f'{out}/latest', gz=True)
     stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     state = f'sequenceNumber={last["id"] if last else 0}\ntimestamp={(last or {}).get("closed_at", stamp)}\n'
     write_atomic(f'{out}/latest/state.txt', state.encode())

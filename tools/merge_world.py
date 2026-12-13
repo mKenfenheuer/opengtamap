@@ -133,7 +133,7 @@ def merge_lines(cells):
 
 
 def write_db(path, areas, lines, todo):
-    db = osmdb.connect(path)
+    db = osmdb.connect_sqlite(path)
     ts = osmdb.now()
     db.execute('BEGIN')
     db.execute("INSERT INTO changesets (id, tags, created, closed) VALUES (1, ?, ?, ?)",

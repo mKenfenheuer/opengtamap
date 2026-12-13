@@ -1,6 +1,6 @@
 # OpenGTAMap: the website, the iD editor and the OSM API in one small image.
-# The database and the map tiles are not in the image; they are mounted at
-# /data (see docker-compose.yml).
+# The database is PostgreSQL, a container of its own; the map tiles, the
+# export and the tile cache are mounted at /data (see docker-compose.yml).
 
 FROM python:3.13-slim AS vendor
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -17,14 +17,15 @@ RUN sh osm/fetch_id.sh \
 
 FROM python:3.13-slim
 # OpenCV enlarges the background tiles beyond zoom 18; mapbox-vector-tile (with
-# Shapely) encodes the map's own vector tiles
-RUN pip install --no-cache-dir opencv-python-headless==4.14.0.94 mapbox-vector-tile==2.2.0
+# Shapely) encodes the map's own vector tiles; psycopg talks to PostgreSQL
+RUN pip install --no-cache-dir opencv-python-headless==4.14.0.94 mapbox-vector-tile==2.2.0 \
+    "psycopg[binary]==3.3.10" psycopg-pool==3.3.4
 WORKDIR /app
 COPY --from=vendor /app/build/id /app/build/id
 COPY osm /app/osm
 COPY data /app/data
 
-ENV OGM_DB=/data/leonida.db \
+ENV OGM_DATA=/data \
     OGM_TILES=/data/gtadb-tiles \
     OGM_PORT=8800 \
     PYTHONUNBUFFERED=1

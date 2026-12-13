@@ -41,12 +41,19 @@ to https://opengtamap.org/db/ and https://github.com/mKenfenheuer/opengtamap-db.
 
 ```sh
 osm/fetch_id.sh                     # iD, Leaflet and two small libraries into build/id
-python osm/server.py --db path/to/leonida.db
+docker run -d --name ogm-db -e POSTGRES_USER=opengtamap -e POSTGRES_PASSWORD=dev \
+  -e POSTGRES_DB=opengtamap -p 127.0.0.1:5432:5432 postgres:17
+export OGM_DATABASE_URL=postgresql://opengtamap:dev@127.0.0.1:5432/opengtamap
+python osm/pg_import.py path/to/leonida.db  # a SQLite map (merge_world.py or snapshot.py) into it
+python osm/server.py --data build           # export, tile cache and terrain/ in build/
 # or: docker compose build && OGM_IMAGE=opengtamap:local docker compose up
 ```
 
-The server needs only the Python standard library, plus OpenCV for map tiles
-beyond zoom 18. The pipeline in `tools/` needs Python 3.13 with vtracer,
+The database is PostgreSQL 17 (`osm/osmdb.py`). The server needs Python with
+psycopg 3 and psycopg-pool, plus Shapely and mapbox-vector-tile for the map
+tiles and OpenCV for background tiles beyond zoom 18. The scripts in `ml/`
+read a SQLite copy of the map, which `python osm/snapshot.py leonida.db`
+writes from the database (without e-mail addresses or passwords). The pipeline in `tools/` needs Python 3.13 with vtracer,
 OpenCV, NumPy, SciPy, scikit-image, sknw, Shapely and NetworkX, and the GTADB
 tiles in `source/gtadb` (`git sparse-checkout` of the GTADB repository, level
 6 "day" tiles). Building the map from scratch:
@@ -54,9 +61,10 @@ tiles in `source/gtadb` (`git sparse-checkout` of the GTADB repository, level
 ```sh
 python tools/gtadb_tiles.py                 # background tiles -> build/gtadb-tiles
 python tools/build_world.py --workers 6     # vectorise every 512 m square, about an hour
-python tools/merge_world.py --db new.db     # squares -> OSM database
+python tools/merge_world.py --db new.db     # squares -> OSM database (SQLite)
+python osm/pg_import.py new.db              # into an empty PostgreSQL database
 python tools/coastline.py                   # coastline ways -> build/coastline.osc
-python osm/admin.py --db new.db apply build/coastline.osc --user "OpenGTAMap import" --comment "Coastline"
+python osm/admin.py apply build/coastline.osc --user "OpenGTAMap import" --comment "Coastline"
 ```
 
 Never replace the production database with a fresh build: it holds everyone's
