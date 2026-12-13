@@ -18,6 +18,7 @@ services:
       OGM_SMTP_USER: "opengtamap"
       OGM_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       OGM_MAIL_FROM: "OpenGTAMap <noreply@opengtamap.org>"
+      # opengtamap.org has no mailbox: answers to the mails go here
     volumes:
       # leonida.db (the map, with users and history), gtadb-tiles/, terrain/,
       # the database export and the vector tile cache

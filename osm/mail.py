@@ -11,9 +11,8 @@ or failing gateway only shows up in the log. Without OGM_SMTP_PASSWORD
 (local development) nothing is sent and the whole mail is logged instead,
 links included.
 
-opengtamap.org has no mailbox: replies to the sender are lost, so every
-mail says where to write instead (and OGM_MAIL_REPLY_TO can name a real
-address).
+opengtamap.org has no mailbox: replies go to OGM_MAIL_REPLY_TO
+write instead.
 """
 import os, queue, smtplib, ssl, sys, threading
 from email.message import EmailMessage
@@ -94,8 +93,8 @@ def send(to, subject, text):
 FOOTER = '''
 --
 OpenGTAMap, the open map of Leonida: https://opengtamap.org
-This address does not receive replies. To reach us, see https://opengtamap.org/contact
-'''
+''' + (f'Questions? Reply to this mail ({REPLY_TO}) or see https://opengtamap.org/contact\n' if REPLY_TO else
+       'This address does not receive replies. To reach us, see https://opengtamap.org/contact\n')
 
 
 def confirm_text(name, link, new_address=False):
