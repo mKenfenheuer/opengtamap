@@ -30,7 +30,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import osmdb, auth, api, pages, tiles, discord
+import osmdb, auth, api, pages, tiles, discord, mail
 
 # paths and hosting, overridable from the environment (see docker-compose.yml)
 VENDOR = os.environ.get('OGM_VENDOR') or os.path.join(ROOT, 'build', 'id')
@@ -52,6 +52,7 @@ EXPORT_DIR = None                      # osm/export.py --gzip: the nightly downl
 SESSION_COOKIE, FORM_COOKIE = 'ogm_session', 'ogm_form'
 _locales = {}
 _failed_logins = {}                    # address -> [timestamps]
+_mail_requests = {}                    # address -> [timestamps] of mails asked for
 
 
 def branded_locale(path):
@@ -179,6 +180,28 @@ class Handler(BaseHTTPRequestHandler):
         c = SimpleCookie(self.headers.get('Cookie') or '')
         return c[name].value if name in c else None
 
+    def base_url(self):
+        """Where links in mails point: the canonical host, or (in local
+        development) the host this request came to."""
+        if CANONICAL_HOST: return 'https://' + CANONICAL_HOST
+        return ('https' if self.https() else 'http') + '://' + (self.headers.get('Host') or 'localhost')
+
+    def mail_allowed(self, per_hour=5):
+        """At most per_hour mails asked for from one address, so the forms
+        cannot be used to flood someone's inbox (or the gateway)."""
+        addr = self.remote_addr()
+        recent = [t for t in _mail_requests.get(addr, []) if t > time.time() - 3600]
+        _mail_requests[addr] = recent
+        if len(recent) >= per_hour: return False
+        recent.append(time.time())
+        return True
+
+    def send_confirmation(self, u, email):
+        """Mails u a link that confirms email as the account's address."""
+        with LOCK: tok = auth.new_email_token(DB, u['id'], email)
+        mail.send(email, 'Confirm your e-mail address for OpenGTAMap',
+                  mail.confirm_text(u['display_name'], f'{self.base_url()}/verify/{tok}', bool(u.get('email_verified'))))
+
     def session(self):
         """(user, csrf, session token) of the browser, or (None, None, None)."""
         tok = self.cookie(SESSION_COOKIE)
@@ -204,6 +227,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def unauthorized(self):
         return self.send(401, "Couldn't authenticate you", 'text/plain', {'WWW-Authenticate': 'Bearer realm="OpenGTAMap"'})
+
+    def unconfirmed(self):
+        return self.send(403, f'Confirm your e-mail address first: {self.base_url()}/confirm', 'text/plain')
 
     def do_HEAD(self): self.do_GET()
     def do_OPTIONS(self): self.send(204, b'')
@@ -295,6 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.html(pages.home(user, csrf, recent, progress))
         if p == '/edit':
             if not user: return self.redirect('/login?next=' + urllib.parse.quote('/edit'))
+            if not auth.can_edit(user): return self.redirect('/confirm')
             with LOCK: tok = auth.session_token(DB, stok, user['id'])
             return self.html(pages.edit_page(user, csrf, tok))
         if p == '/login':
@@ -305,6 +332,24 @@ class Handler(BaseHTTPRequestHandler):
             if user: return self.redirect('/')
             tok, cookie = self.form_csrf()
             return self.html(pages.signup_page(tok), cookies=cookie)
+        if p == '/forgot':
+            if user: return self.redirect('/account')
+            tok, cookie = self.form_csrf()
+            return self.html(pages.forgot_page(tok), cookies=cookie)
+        if p == '/confirm':
+            if not user: return self.redirect('/login?next=/confirm')
+            with LOCK: pending = auth.pending_email(DB, user['id'])
+            return self.html(pages.confirm_page(user, csrf, pending))
+        m = re.fullmatch(r'/verify/([\w-]{20,})', p)
+        if m:
+            with LOCK: who, old, err = auth.use_email_token(DB, m.group(1))
+            if err: return self.html(pages.error_page(user, csrf, 404, err), 404)
+            if old and old.lower() != who['email'].lower():
+                mail.send(old, 'Your OpenGTAMap e-mail address was changed',
+                          mail.notice_text(who['display_name'], f'The e-mail address of your OpenGTAMap account is now {mail.masked(who["email"])}. '
+                                           'Mail about the account goes there from now on.'))
+            print(f'{osmdb.now()} {who["display_name"]} confirmed an e-mail address', flush=True)
+            return self.html(pages.verified_page(user, csrf, who))
         m = re.fullmatch(r'/reset/([\w-]{20,})', p)
         if m:
             with LOCK: who = auth.reset_user(DB, m.group(1))
@@ -313,7 +358,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.html(pages.reset_page(tok, who), cookies=cookie)
         if p == '/account':
             if not user: return self.redirect('/login?next=/account')
-            return self.html(pages.account_page(user, csrf))
+            with LOCK: pending = auth.pending_email(DB, user['id'])
+            return self.html(pages.account_page(user, csrf, pending=pending))
         if p == '/history':
             before = arg('before')
             with LOCK:
@@ -365,6 +411,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.html(pages.authorize_error('This login link is incomplete.'), 400)
         if not user:
             return self.redirect('/login?next=' + urllib.parse.quote(self.path))
+        if not auth.can_edit(user): return self.redirect('/confirm')
         with LOCK:
             code = auth.new_code(DB, user['id'], arg('client_id'), arg('redirect_uri'), arg('code_challenge'),
                                  arg('code_challenge_method') or 'plain', arg('scope'))
@@ -415,12 +462,33 @@ class Handler(BaseHTTPRequestHandler):
                     return self.html(pages.signup_page(tok, 'The two passwords differ.', f), 400)
                 if not f.get('terms'):
                     return self.html(pages.signup_page(tok, 'Please agree to the terms.', f), 400)
+                if not self.mail_allowed():
+                    return self.html(pages.signup_page(tok, 'Too many sign-ups from your network. Try again in an hour.', f), 429)
                 with LOCK: who, err = auth.register(DB, f.get('name', ''), f.get('email', ''), f.get('password', ''))
                 if err: return self.html(pages.signup_page(tok, err, f), 400)
                 print(f'{osmdb.now()} new user {who["display_name"]}', flush=True)
+                self.send_confirmation(who, who['email'])
             with LOCK: sess = auth.new_session(DB, who['id'])
             cookie = self.set_cookie(SESSION_COOKIE, sess, auth.SESSION_DAYS * 86400)
+            if p == '/signup': return self.redirect('/confirm', cookies=cookie)
             return self.redirect(safe_next(f.get('next')) or '/', cookies=cookie)
+        if p == '/forgot':
+            tok = self.cookie(FORM_COOKIE)
+            if not tok or f.get('csrf') != tok:
+                return self.html(pages.error_page(None, '', 400, 'This form has expired. Please go back and try again.'), 400)
+            name = f.get('name', '').strip()
+            if not name: return self.html(pages.forgot_page(tok, 'Enter your display name or e-mail address.'), 400)
+            if not self.mail_allowed():
+                return self.html(pages.forgot_page(tok, 'Too many requests. Try again in an hour.'), 429)
+            with LOCK:
+                who = auth.user_by(DB, email=name) if '@' in name else auth.user_by(DB, display_name=name)
+                link = None
+                # the same answer whether the account exists or not, and one mail per 10 minutes at most
+                if (who and who['email'] and who['status'] == 'active' and who['role'] != 'system'
+                        and not auth.recent_reset(DB, who['id'], 600)):
+                    link = f'{self.base_url()}/reset/{auth.new_reset(DB, who["id"], auth.RESET_HOURS, who["email"])}'
+            if link: mail.send(who['email'], 'Reset your OpenGTAMap password', mail.reset_text(who['display_name'], link))
+            return self.html(pages.forgot_page(tok, sent=True))
         m = re.fullmatch(r'/reset/([\w-]{20,})', p)
         if m:
             tok = self.cookie(FORM_COOKIE)
@@ -438,9 +506,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self.html(pages.reset_page(tok, who, 'That email address cannot be used.'), 400)
                 who, err = auth.use_reset(DB, m.group(1), f.get('password', ''))
                 if err: return self.html(pages.reset_page(tok, auth.reset_user(DB, m.group(1)) or {'display_name': '', 'email': ''}, err), 400)
-                if email: DB.execute('UPDATE users SET email = ? WHERE id = ?', (email, who['id']))
                 sess = auth.new_session(DB, who['id'])
-            return self.redirect('/', cookies=self.set_cookie(SESSION_COOKIE, sess, auth.SESSION_DAYS * 86400))
+            cookie = self.set_cookie(SESSION_COOKIE, sess, auth.SESSION_DAYS * 86400)
+            # a new address counts once its owner opens the link mailed to it
+            if email and email.lower() != (who['email'] or '').lower():
+                self.send_confirmation(who, email)
+                return self.redirect('/confirm', cookies=cookie)
+            if not auth.can_edit(who): return self.redirect('/confirm', cookies=cookie)
+            return self.redirect('/', cookies=cookie)
         # everything else needs a session and its CSRF token
         if not user: return self.redirect('/login')
         if f.get('csrf') != csrf:
@@ -448,11 +521,28 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/logout':
             with LOCK: auth.end_session(DB, stok)
             return self.redirect('/', cookies=self.set_cookie(SESSION_COOKIE, '', 0))
+        if p == '/confirm':
+            with LOCK: to = auth.pending_email(DB, user['id']) or (None if user['email_verified'] else user['email'])
+            if not to: return self.redirect('/confirm')
+            with LOCK: recent = auth.recent_email_token(DB, user['id'], 300)
+            if recent or not self.mail_allowed():
+                return self.html(pages.confirm_page(user, csrf, to, error='A link was sent a few minutes ago. Please wait for it, '
+                                                    'and look in your spam folder too.'), 429)
+            self.send_confirmation(user, to)
+            return self.html(pages.confirm_page(user, csrf, to, message='Sent. The link works for 48 hours.'))
         if p == '/account':
             msg = err = ''
+            notice = None
+            email = f.get('email', '').strip()
+            if email and email.lower() == (user['email'] or '').lower(): email = ''
             with LOCK:
                 DB.execute('UPDATE users SET description = ? WHERE id = ?', (f.get('description', '')[:2000], user['id']))
-                if f.get('new'):
+                if email:
+                    other = auth.user_by(DB, email=email)
+                    if not auth.check_password(f.get('old', ''), user['pass_hash'] or ''): err = 'Enter your current password to change the e-mail address.'
+                    elif not auth.EMAIL_RE.match(email) or (other and other['id'] != user['id']): err = 'That e-mail address cannot be used.'
+                    elif auth.recent_email_token(DB, user['id'], 300) or not self.mail_allowed(): err = 'A link was sent a few minutes ago. Please wait a little.'
+                if f.get('new') and not err:
                     if not auth.check_password(f.get('old', ''), user['pass_hash'] or ''): err = 'The current password is wrong.'
                     elif len(f['new']) < 8: err = 'Choose a new password of at least 8 characters.'
                     else:
@@ -461,9 +551,16 @@ class Handler(BaseHTTPRequestHandler):
                         DB.execute('DELETE FROM sessions WHERE user_id = ? AND token != ?', (user['id'], stok))
                         DB.execute('DELETE FROM access_tokens WHERE user_id = ? AND (session IS NULL OR session != ?)', (user['id'], stok))
                         msg = 'Password changed.'
+                        if user['email'] and user['email_verified']:
+                            notice = 'The password of your OpenGTAMap account was changed, and every other browser and editor was logged out.'
                 msg = msg or ('Saved.' if not err else '')
                 user = auth.user_by(DB, id=user['id'])
-            return self.html(pages.account_page(user, csrf, msg, err), 400 if err else 200)
+            if notice: mail.send(user['email'], 'Your OpenGTAMap password was changed', mail.notice_text(user['display_name'], notice))
+            if email and not err:
+                self.send_confirmation(user, email)
+                msg = (msg + ' ' if msg != 'Saved.' else '') + f'We sent a link to {email}. Your address changes once you open it.'
+            with LOCK: pending = auth.pending_email(DB, user['id'])
+            return self.html(pages.account_page(user, csrf, msg, err, pending), 400 if err else 200)
         m = re.fullmatch(r'/user/([^/]+)/(suspend|unsuspend)', p)
         if m and user['role'] == 'admin':
             with LOCK:
@@ -556,6 +653,7 @@ class Handler(BaseHTTPRequestHandler):
         if not m: return self.send(404, 'not found', 'text/plain')
         u = self.api_user()
         if not u: return self.unauthorized()
+        if not auth.can_edit(u): return self.unconfirmed()
         cs = int(m.group(1)); text = self.body()
         with LOCK:
             row = DB.execute('SELECT closed, user_id FROM changesets WHERE id = ?', (cs,)).fetchone()
@@ -588,6 +686,7 @@ class Handler(BaseHTTPRequestHandler):
                 try: tags = {t.get('k'): t.get('v') for t in ET.fromstring(text).iter('tag')}
                 except ET.ParseError as e: return self.send(400, f'Cannot parse: {e}', 'text/plain')
             if p == '/api/0.6/changeset/create':
+                if not auth.can_edit(u): return self.unconfirmed()
                 with LOCK:
                     cur = DB.execute('INSERT INTO changesets (tags, created, user_id) VALUES (?, ?, ?)', (json.dumps(tags), osmdb.now(), u['id']))
                 return self.send(200, str(cur.lastrowid), 'text/plain; charset=utf-8')

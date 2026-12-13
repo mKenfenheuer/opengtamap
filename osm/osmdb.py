@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT
 CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, user_id INTEGER NOT NULL, client_id TEXT,
     redirect_uri TEXT, challenge TEXT, method TEXT, scope TEXT, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS email_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, email TEXT NOT NULL,
+    expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS access_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, client_id TEXT,
     scope TEXT, created TEXT NOT NULL, session TEXT);
 '''
@@ -99,6 +101,13 @@ def migrate(db):
     for col, decl in CHANGESET_COLUMNS:
         if col not in have: db.execute(f'ALTER TABLE changesets ADD COLUMN {col} {decl}')
     db.executescript(INDEXES)
+    # e-mail confirmation: the accounts from before it count as confirmed
+    if 'email_verified' not in {r[1] for r in db.execute('PRAGMA table_info(users)')}:
+        db.execute('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0')
+        db.execute('UPDATE users SET email_verified = 1 WHERE email IS NOT NULL')
+    # the address a reset link was mailed to (none for links an administrator hands out)
+    if 'email' not in {r[1] for r in db.execute('PRAGMA table_info(password_resets)')}:
+        db.execute('ALTER TABLE password_resets ADD COLUMN email TEXT')
     if not db.execute('SELECT 1 FROM way_box LIMIT 1').fetchone() and db.execute('SELECT 1 FROM ways LIMIT 1').fetchone():
         db.execute('BEGIN')
         db.execute('''INSERT INTO way_box SELECT wn.way_id, MIN(n.lat), MAX(n.lat), MIN(n.lon), MAX(n.lon)

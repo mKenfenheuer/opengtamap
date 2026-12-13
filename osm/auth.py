@@ -5,6 +5,12 @@ is a random cookie token (HttpOnly, SameSite=Lax) that lives 30 days. The
 editor logs in the way it logs in to openstreetmap.org: OAuth 2 with PKCE,
 so iD never sees a password; the server only accepts an authorisation code
 together with the verifier whose SHA-256 the editor committed to first.
+
+Editing needs a confirmed e-mail address: a new account gets a link by mail
+(mail.py) and may look around, but not edit, until it opens it. A new address
+in the settings counts only once confirmed the same way. A forgotten password
+is reset with a link mailed to the account's address. Accounts from before
+e-mail confirmation count as confirmed.
 """
 import base64, hashlib, hmac, re, secrets, time
 
@@ -12,6 +18,8 @@ import osmdb
 
 ITERATIONS = 240_000
 SESSION_DAYS = 30
+RESET_HOURS = 1          # a reset link sent by mail
+CONFIRM_HOURS = 48       # a link to confirm an e-mail address
 NAME_RE = re.compile(r'^[^\s/@<>&"\'?#%][^/<>&"\'?#%]{1,38}[^\s/<>&"\'?#%]$')
 EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 
@@ -123,12 +131,20 @@ def redeem_code(db, code, redirect_uri, verifier):
     return tok
 
 
-def new_reset(db, user_id, hours=24):
-    """A one-time link token to set a password (an account without one, or a
-    reset an administrator hands out: there is no mail server)."""
+def new_reset(db, user_id, hours=24, email=None):
+    """A one-time link token to set a password: mailed to the account's
+    address (email, from the "forgot password" form) or handed out by an
+    administrator (admin.py reset-link, for an account without an address)."""
     tok = secrets.token_urlsafe(32)
-    db.execute('INSERT INTO password_resets VALUES (?,?,?)', (tok, user_id, time.time() + hours * 3600))
+    db.execute('INSERT INTO password_resets (token, user_id, expires, email) VALUES (?,?,?,?)',
+               (tok, user_id, time.time() + hours * 3600, email))
     return tok
+
+
+def recent_reset(db, user_id, seconds):
+    """Whether a reset link was mailed to the account in the last seconds."""
+    return bool(db.execute('SELECT 1 FROM password_resets WHERE user_id = ? AND email IS NOT NULL AND expires - ? > ?',
+                           (user_id, RESET_HOURS * 3600, time.time() - seconds)).fetchone())
 
 
 def reset_user(db, token):
@@ -143,11 +159,56 @@ def use_reset(db, token, pw):
     u = reset_user(db, token)
     if not u: return None, 'This link has expired or was already used.'
     if len(pw) < 8: return None, 'Choose a password of at least 8 characters.'
+    mailed = db.execute('SELECT email FROM password_resets WHERE token = ?', (token,)).fetchone()[0]
     db.execute('UPDATE users SET pass_hash = ? WHERE id = ?', (hash_password(pw), u['id']))
+    if mailed and u['email'] and mailed.lower() == u['email'].lower():
+        # the link came by mail to this address: that confirms it
+        db.execute('UPDATE users SET email_verified = 1 WHERE id = ?', (u['id'],))
     db.execute('DELETE FROM password_resets WHERE user_id = ?', (u['id'],))
     db.execute('DELETE FROM sessions WHERE user_id = ?', (u['id'],))
     db.execute('DELETE FROM access_tokens WHERE user_id = ?', (u['id'],))
     return user_by(db, id=u['id']), None
+
+
+def new_email_token(db, user_id, email):
+    """A link token that confirms email as the account's address."""
+    tok = secrets.token_urlsafe(32)
+    db.execute('INSERT INTO email_tokens VALUES (?,?,?,?)', (tok, user_id, email, time.time() + CONFIRM_HOURS * 3600))
+    return tok
+
+
+def recent_email_token(db, user_id, seconds):
+    """Whether a confirmation link was sent to the account in the last seconds."""
+    return bool(db.execute('SELECT 1 FROM email_tokens WHERE user_id = ? AND expires - ? > ?',
+                           (user_id, CONFIRM_HOURS * 3600, time.time() - seconds)).fetchone())
+
+
+def pending_email(db, user_id):
+    """The address waiting to be confirmed, if it differs from the account's."""
+    row = db.execute('SELECT email FROM email_tokens WHERE user_id = ? AND expires > ? ORDER BY expires DESC LIMIT 1',
+                     (user_id, time.time())).fetchone()
+    return row[0] if row else None
+
+
+def use_email_token(db, token):
+    """Confirms the address of a link; returns (user, previous address, None)
+    or (None, None, error)."""
+    row = db.execute('SELECT user_id, email, expires FROM email_tokens WHERE token = ?', (token,)).fetchone()
+    if not row or row[2] < time.time(): return None, None, 'This link has expired or was already used.'
+    u = user_by(db, id=row[0])
+    if not u or u['status'] != 'active' or u['role'] == 'system':
+        return None, None, 'This link has expired or was already used.'
+    other = user_by(db, email=row[1])
+    if other and other['id'] != u['id']:
+        return None, None, 'Another account uses this e-mail address by now.'
+    db.execute('UPDATE users SET email = ?, email_verified = 1 WHERE id = ?', (row[1], u['id']))
+    db.execute('DELETE FROM email_tokens WHERE user_id = ?', (u['id'],))
+    return user_by(db, id=u['id']), u['email'], None
+
+
+def can_edit(u):
+    """Editing needs a confirmed e-mail address."""
+    return bool(u and u.get('email_verified'))
 
 
 def token_user(db, token):

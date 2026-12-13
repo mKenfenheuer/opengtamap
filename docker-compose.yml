@@ -10,6 +10,14 @@ services:
       # this network's gateway: its X-Forwarded-* and Cloudflare's
       # CF-Connecting-IP are believed
       OGM_TRUSTED_PROXIES: "172.31.250.1"
+      # mail (osm/mail.py) through the mail gateway, which accepts this
+      # login only from the production server; SMTP_PASSWORD is a CI variable
+      # of the project, in the deploy job's environment. Empty (a compose run
+      # by hand): no mail is sent, it is logged instead
+      OGM_SMTP_PORT: "587"
+      OGM_SMTP_USER: "opengtamap"
+      OGM_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      OGM_MAIL_FROM: "OpenGTAMap <noreply@opengtamap.org>"
     volumes:
       # leonida.db (the map, with users and history), gtadb-tiles/, terrain/,
       # the database export and the vector tile cache

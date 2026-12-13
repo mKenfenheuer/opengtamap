@@ -101,10 +101,22 @@ close to openstreetmap.org's. Land comes from the `natural=coastline` ways
   it out everywhere. More from the command line: `python osm/admin.py`
   (`users`, `role`, `suspend`, `unsuspend`, `reassign`, `rename`,
   `reset-link`, and `apply` for an osmChange file as one changeset).
-- There is no mail server: `admin.py reset-link NAME` prints a one-time link
-  (24 hours) at which the account sets a new password.
-- Email addresses are not verified: there is no mail server on a local
-  network. Add that before running the site in public.
+- Editing needs a confirmed email address. Signing up mails a link (48
+  hours); until it is opened the account can look around but not edit
+  (`/edit`, OAuth logins and the API's writes send it to `/confirm`). A new
+  address in the settings needs the current password and counts once its
+  link is opened; the old address gets a notice. Accounts from before
+  confirmation count as confirmed; `admin.py confirm NAME` confirms one by hand.
+- "Forgot your password?" (`/forgot`) mails a one-time link (1 hour). The
+  answer is the same whether the account exists or not; one address can ask
+  for at most 5 mails an hour, one account for one reset link per 10 minutes.
+  `admin.py reset-link NAME` still prints a link (24 hours) for an account
+  without an address.
+- Mail (`osm/mail.py`) goes out through the mail gateway
+  opengtamap.org) in a background thread, never retried. The gateway only
+  accepts the login from the production server. Without
+  `OGM_SMTP_PASSWORD` (local development) every mail is printed to the log
+  instead, links included. `admin.py mail-test ADDRESS` sends one test mail.
 
 ### Editing and history
 

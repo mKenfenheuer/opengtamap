@@ -133,7 +133,7 @@ def login_page(form_csrf, error='', name='', next_=''):
   <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
   <button type="submit" class="button primary">Log in</button>
 </form>
-<p>New here? <a href="/signup">Create an account</a>.</p>
+<p><a href="/forgot">Forgot your password?</a> · New here? <a href="/signup">Create an account</a>.</p>
 <script>/* keep the map position the editor was opened at */
 var n = document.getElementById('next'); if (n.value && location.hash && n.value.indexOf('#') < 0) n.value += location.hash;</script>''')
 
@@ -147,7 +147,7 @@ def signup_page(form_csrf, error='', values=None):
   <label>Display name<input name="name" value="{esc(v.get('name', ''))}" autocomplete="username" minlength="3" maxlength="40" required autofocus>
     <small>Shown with every change you make.</small></label>
   <label>Email<input type="email" name="email" value="{esc(v.get('email', ''))}" autocomplete="email" required>
-    <small>Never shown to anyone.</small></label>
+    <small>Never shown to anyone. We send you a link to confirm it before you can edit.</small></label>
   <label>Password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
   <label>Password again<input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
   <label class="check"><input type="checkbox" name="terms" value="1" required> I agree that what I add to the map is published under the
@@ -167,23 +167,72 @@ def reset_page(form_csrf, who, error=''):
   <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required autofocus></label>
   <label>New password again<input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
   <label>Email<input type="email" name="email" value="{esc(who.get('email') or '')}" autocomplete="email">
-    <small>Optional. Never shown to anyone.</small></label>
+    <small>Never shown to anyone. A new address counts once you open the link we mail to it.</small></label>
   <button type="submit" class="button primary">Save and log in</button>
 </form>''')
 
 
-def account_page(user, csrf, message='', error=''):
+def account_page(user, csrf, message='', error='', pending=None):
     msg = (f'<p class="ok">{esc(message)}</p>' if message else '') + (f'<p class="error">{esc(error)}</p>' if error else '')
+    if not user['email']: state = 'No address yet.'
+    elif user['email_verified']: state = 'Confirmed.'
+    else: state = 'Not confirmed yet: <a href="/confirm">send the link again</a>.'
+    if pending and pending.lower() != (user['email'] or '').lower():
+        state += f' Waiting for you to open the link we sent to {esc(pending)}.'
     return form_page('Settings', f'''{msg}
 <form method="post" action="/account" class="stack">
   <input type="hidden" name="csrf" value="{esc(csrf)}">
   <label>About you<textarea name="description" rows="5" maxlength="2000">{esc(user['description'])}</textarea>
     <small>Shown on your profile page.</small></label>
+  <h2>E-mail address</h2>
+  <label>E-mail<input type="email" name="email" value="{esc(user['email'] or '')}" autocomplete="email">
+    <small>{state} Never shown to anyone. A new address counts once you open the link we mail to it.</small></label>
   <h2>Change password</h2>
-  <label>Current password<input type="password" name="old" autocomplete="current-password"></label>
   <label>New password<input type="password" name="new" autocomplete="new-password" minlength="8"></label>
+  <label>Current password<input type="password" name="old" autocomplete="current-password">
+    <small>Needed to change the e-mail address or the password.</small></label>
   <button type="submit" class="button primary">Save</button>
 </form>''', user, csrf)
+
+
+def forgot_page(form_csrf, error='', sent=False):
+    if sent:
+        return form_page('Check your inbox', '''<p>If an account with that name or address exists, we have sent a link to its
+e-mail address. It works for one hour. Look in your spam folder too.</p>
+<p><a href="/login">Back to log in</a></p>''')
+    err = f'<p class="error">{esc(error)}</p>' if error else ''
+    return form_page('Forgot your password?', f'''{err}
+<p>Enter your display name or e-mail address. We mail you a link to choose a new password.</p>
+<form method="post" action="/forgot" class="stack">
+  <input type="hidden" name="csrf" value="{esc(form_csrf)}">
+  <label>Display name or email<input name="name" autocomplete="username" required autofocus></label>
+  <button type="submit" class="button primary">Send the link</button>
+</form>''')
+
+
+def confirm_page(user, csrf, pending=None, message='', error=''):
+    msg = (f'<p class="ok">{esc(message)}</p>' if message else '') + (f'<p class="error">{esc(error)}</p>' if error else '')
+    to = pending or (None if user['email_verified'] else user['email'])
+    if not to:
+        return form_page('E-mail confirmed', f'''{msg}<p>Your address {esc(user['email'])} is confirmed.</p>
+<p><a class="button primary" href="/edit">Start editing</a></p>''', user, csrf)
+    later = '' if user['email_verified'] else ' Until then you can look around, but not edit.'
+    return form_page('Confirm your e-mail address', f'''{msg}
+<p>We have sent a link to <b>{esc(to)}</b>. Open it to confirm the address; it works for 48 hours.{later}</p>
+<p>Nothing arrived after a few minutes? Look in your spam folder, then send it again. A wrong address can be
+corrected in the <a href="/account">settings</a>.</p>
+<form method="post" action="/confirm" class="stack">
+  <input type="hidden" name="csrf" value="{esc(csrf)}">
+  <button type="submit" class="button">Send the link again</button>
+</form>''', user, csrf)
+
+
+def verified_page(user, csrf, who):
+    if user and user['id'] == who['id']: user = who
+    nxt = ('<a class="button primary" href="/edit">Start editing</a>' if user
+           else '<a class="button primary" href="/login?next=/edit">Log in and edit</a>')
+    return form_page('E-mail confirmed', f'''<p>Thank you, {esc(who['display_name'])}. {esc(who['email'])} is now the address of
+your account.</p><p>{nxt}</p>''', user, csrf)
 
 
 def history_page(user, csrf, items, older):
@@ -400,8 +449,11 @@ its own settings and your login for this browser. This stays on your device.</li
 
 <h2>Your account</h2>
 <p>To edit you create an account with a display name, an e-mail address and a password. The password is stored only as a
-salted hash (PBKDF2), the e-mail address is never shown to anyone and is used only to log in and to answer you. You may add
-a text about yourself to your profile. Legal basis: the contract of using the site (Art. 6 (1) (b) GDPR).</p>
+salted hash (PBKDF2). The e-mail address is never shown to anyone. It is used to log in, to answer you, and for the mails the
+account needs: the link that confirms the address (you can edit once it is confirmed), links to reset a forgotten password,
+and a notice when the password or the address changes. There are no newsletters or other mails. These mails are sent from
+server that hosts your address. You may add a text about yourself to your profile. Legal
+basis: the contract of using the site (Art. 6 (1) (b) GDPR).</p>
 
 <h2>Your edits are public</h2>
 <p>Like OpenStreetMap, {BRAND} is an open database. Every change you save is published with your display name, its time and
