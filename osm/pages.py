@@ -292,7 +292,7 @@ def user_page(viewer, csrf, u, changesets, older, stats):
 EXPORT_DIR = None
 
 
-DISCORD = 'https://discord.gg/GGEvUHKaQc'
+DISCORD = 'https://discord.gg/YQjquYuUHB'
 GITHUB_CODE = 'https://github.com/mKenfenheuer/opengtamap'
 GITHUB_DB = 'https://github.com/mKenfenheuer/opengtamap-db'
 CONTACT = {'name': 'Maximilian Kenfenheuer', 'street': 'Lindenweg 6', 'city': '42929 Wermelskirchen', 'country': 'Germany',

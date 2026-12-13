@@ -15,7 +15,7 @@ The map started as a vectorisation of the official GTA VI map as published by
   and GeoJSON, every changeset as osmChange, `index.json` for scripts), also
   on GitHub: https://github.com/mKenfenheuer/opengtamap-db. Map data under the
   ODbL 1.0, "© OpenGTAMap contributors".
-- **Discord:** https://discord.gg/GGEvUHKaQc
+- **Discord:** https://discord.gg/YQjquYuUHB
 - **Bugs and ideas:** the issues of this repository.
 
 ## Layout
