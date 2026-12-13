@@ -404,7 +404,8 @@ a text about yourself to your profile. Legal basis: the contract of using the si
 <p>Like OpenStreetMap, {BRAND} is an open database. Every change you save is published with your display name, its time and
 your comment, in the <a href="/history">history</a>, on your profile page and in the
 <a href="/db/">nightly database export</a> (also on GitHub, run by GitHub, Inc., USA, certified under the EU-US Data
-Privacy Framework), under the Open Database License. Your profile text is public too. Do not put personal details in your
+Privacy Framework), under the Open Database License. Each saved changeset is also posted, with your display name, comment,
+number of changes and a link, to the channel #map-changes of the {BRAND} Discord server (Discord Inc., USA). Your profile text is public too. Do not put personal details in your
 display name, comments or profile that you do not want to be public. Legal basis: Art. 6 (1) (b) GDPR; the history is kept
 because the licence requires that every change can be traced to its author.</p>
 

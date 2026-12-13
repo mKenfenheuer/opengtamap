@@ -30,7 +30,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import osmdb, auth, api, pages, tiles
+import osmdb, auth, api, pages, tiles, discord
 
 # paths and hosting, overridable from the environment (see docker-compose.yml)
 VENDOR = os.environ.get('OGM_VENDOR') or os.path.join(ROOT, 'build', 'id')
@@ -599,7 +599,12 @@ class Handler(BaseHTTPRequestHandler):
                     if row[0]: return self.send(409, f'The changeset {cs} was closed at {row[0]}', 'text/plain')
                     if m.group(2):
                         DB.execute('UPDATE changesets SET closed = ? WHERE id = ?', (osmdb.now(), cs))
-                        return self.send(200, b'', 'text/plain')
+                        closed = api.changeset_json(api.changeset_row(cs))
+                    else: closed = None
+                if closed:
+                    if closed['changes_count']: discord.post_changeset(closed)      # to #map-changes, in the background
+                    return self.send(200, b'', 'text/plain')
+                with LOCK:
                     DB.execute('UPDATE changesets SET tags = ? WHERE id = ?', (json.dumps(tags), cs))
                     c = api.changeset_json(api.changeset_row(cs))
                 doc = ET.Element('osm', version='0.6', generator=BRAND)
@@ -654,6 +659,7 @@ if __name__ == '__main__':
     api.DB = DB
     EXPORT_DIR = os.environ.get('OGM_EXPORT') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'export')
     pages.EXPORT_DIR = EXPORT_DIR
+    discord.WEBHOOK_FILE = os.path.join(os.path.dirname(os.path.abspath(a.db)), 'discord_webhook.url')
     api.SCORES_PATH = os.environ.get('OGM_REVIEW_SCORES') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'review_score.json')
     MAP = tiles.Tiles(a.db, os.environ.get('OGM_VT_CACHE') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'vt-cache'),
                       os.environ.get('OGM_TERRAIN') or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'terrain'))
