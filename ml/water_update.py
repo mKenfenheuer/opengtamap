@@ -235,6 +235,12 @@ def main():
         parts = [Polygon(p.exterior, [h for h in p.interiors if Polygon(h).area >= 100]) for p in parts]
         if not parts: continue
         final = unary_union(parts)
+        # only where nothing is checked: no surface a mapper has checked (or drew) may come under the new water
+        fill = unary_union([Polygon(p.exterior) for p in parts])
+        if any(not e[4] and e[2] != 'water' and e[3].intersection(fill).area > 1 for e in (elems[k] for k in tree.query(fill))):
+            skipped.append({**where, 'why': 'checked surfaces in it'}); continue
+        if any(not e[4] and e[2] == 'water' and e[3].intersection(fill).area > 1 for e in (elems[k] for k in tree.query(fill))):
+            skipped.append({**where, 'why': 'checked water in it'}); continue
         for e in old_w:
             (del_way if e[0] == 'way' else del_rel).add(e[1]); count['water replaced'] += 1; done.add((e[0], e[1]))
 
