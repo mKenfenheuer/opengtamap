@@ -17,11 +17,14 @@ model's classes per window (ml/area_infer.py or ml/area_eval.py --out).
    a little do not count).
 3. For each such body: the water areas the models drew there go, and the
    body (with their area added, so no water is lost) comes back as one
-   natural=water area, its islands as inner rings, smoothed like
-   ml/smooth_areas.py does. Buildings and squares the models drew mostly
-   on that water go; land cover (scrub, grass, sand, beach, wetland) on it
-   is cut back to the shore, so an island keeps its cover, and goes only
-   where it lies all but wholly in the water.
+   natural=water area, smoothed like ml/smooth_areas.py does. Islands are
+   mapped as by hand on the first ones: each island is one closed way that
+   is both its land cover and an inner ring of the water. Its cover is the
+   one already on most of the island, else what the surface model saw there
+   (scrub, grass or beach); model land cover the island way replaces goes.
+   Buildings and squares the models drew mostly on the water go; land cover
+   reaching into it is cut back to the shore. A lake that lies inside land
+   cover becomes that cover's inner ring: the lake's outline way is shared.
 4. A body that touches anything a mapper has saved (within --margin m of
    it, as ml/map_import.py counts it) is left alone and listed instead: a
    mapper has had a look there.
@@ -30,8 +33,7 @@ Only what the models drew and nobody has edited yet (ogm:review, no
 mapper's changeset) is deleted or changed. New areas carry
 source=OpenGTAMap model and ogm:review=model.
 
-The result is an osmChange for osm/admin.py apply. Run ml/water_islands.py
-on the map afterwards, so islands share their outline with the water.
+The result is an osmChange for osm/admin.py apply.
 """
 import argparse, gzip, json, os, sys
 from collections import Counter, defaultdict
@@ -181,7 +183,7 @@ def main():
     for body in bodies:
         gain = unary_union([gparts[k] for k in gtree.query(body) if gparts[k].intersects(body)]).intersection(body)
         if gain.area < a.min_gain: continue
-        hits = [elems[k] for k in tree.query(body) if elems[k][3].intersects(body)]
+        hits = [elems[k] for k in tree.query(body.buffer(3)) if elems[k][3].intersects(body.buffer(3) if elems[k][2] == 'water' else body)]
         cands.append((body, gain, [e for e in hits if e[2] == 'water']))
     parent = list(range(len(cands)))
     def find(i):
@@ -193,9 +195,24 @@ def main():
             key = (e[0], e[1])
             if key in owner: parent[find(k)] = find(owner[key])
             else: owner[key] = k
+    # bodies that share a model surface, or lie one inside the other (a pond on an island), are one group too
+    filled = [unary_union([Polygon(q.exterior) for g in [c[0]] + [e[3] for e in c[2]] for q in getattr(g, 'geoms', [g])
+                           if q.geom_type == 'Polygon']).buffer(1) for c in cands]
+    ftree = shapely.STRtree(filled)
+    for e in elems:
+        if e[2] == 'water' or not e[4]: continue
+        ks = [k for k in ftree.query(e[3]) if filled[k].intersects(e[3])]
+        for k in ks[1:]: parent[find(k)] = find(ks[0])
+    for k, c in enumerate(cands):
+        pt = c[0].representative_point()
+        for j in ftree.query(pt):
+            if j != k and filled[j].contains(pt): parent[find(k)] = find(j)
     groups = defaultdict(list)
     for k in range(len(cands)): groups[find(k)].append(cands[k])
+    print(f'{len(cands)} bodies with new water in {len(groups)} groups', flush=True)
     done = set()
+    sample = ClassAt(a.map, a.cls)
+    water_way_ids = lambda e: {e[1]} if e[0] == 'way' else {ref for kind, ref, _ in old.members[e[1]] if kind == 'way'}
     for grp in groups.values():
         body = unary_union([g[0] for g in grp]); gain = unary_union([g[1] for g in grp])
         old_w = list({(e[0], e[1]): e for g in grp for e in g[2]}.values())
@@ -204,27 +221,130 @@ def main():
             skipped.append({**where, 'why': 'a mapper has worked within %g m' % a.margin}); continue
         if any(not e[4] for e in old_w):
             skipped.append({**where, 'why': 'water not drawn by the models'}); continue
-        geom = unary_union([body] + [e[3] for e in old_w]).intersection(land).buffer(0)
+        # land cover that has one of these water areas as its inner ring (a lake in it) is rebuilt with the new one
+        ww = set().union(*[water_way_ids(e) for e in old_w]) if old_w else set()
+        linked = {(e[0], e[1]) for e in old_w}
+        linked = [e for e in elems if e[0] == 'relation' and e[2] != 'water' and (e[0], e[1]) not in linked
+                  and any(kind == 'way' and ref in ww for kind, ref, _ in old.members[e[1]])]
+        if any(not e[4] for e in linked):
+            skipped.append({**where, 'why': 'its water is a ring of an area a mapper has edited'}); continue
+        # strips under 5 m between two waters are noise of the tracing: closing them makes the land beside them islands
+        geom = unary_union([body] + [e[3] for e in old_w]).buffer(2.5).buffer(-2.5).intersection(land).buffer(0)
         parts = [smoothed(p) for p in getattr(geom, 'geoms', [geom]) if p.geom_type == 'Polygon' and p.area >= 50]
+        # holes too small for an island are water
+        parts = [Polygon(p.exterior, [h for h in p.interiors if Polygon(h).area >= 100]) for p in parts]
         if not parts: continue
         final = unary_union(parts)
         for e in old_w:
             (del_way if e[0] == 'way' else del_rel).add(e[1]); count['water replaced'] += 1; done.add((e[0], e[1]))
-        # what the models drew on the water
-        extra = [elems[k] for k in tree.query(final) if elems[k][2] != 'water' and elems[k][4] and elems[k][3].intersects(final)]
-        for kind, i, k, g, _ in extra:
-            if (kind, i) in done: continue
-            share = g.intersection(final).area / max(g.area, 1e-6)
-            if (k in ('building', 'square') and share >= 0.5) or (k == 'cover' and share >= 0.98):
-                (del_way if kind == 'way' else del_rel).add(i); count[f'{k} deleted'] += 1; done.add((kind, i))
-            elif k == 'cover' and g.intersection(final).area > 50:
-                rest = g.difference(final).buffer(0)
-                (del_way if kind == 'way' else del_rel).add(i); count['cover cut back'] += 1; done.add((kind, i))
-                t = {**(old.way if kind == 'way' else old.rel)[i][2]}; t.pop('type', None)
-                for p in getattr(rest, 'geoms', [rest]):
-                    if p.geom_type == 'Polygon' and p.area >= 20: write_area(w, p.simplify(0.25), {**t, **REVIEW})
+
+        # islands: one closed land way each, the island's land cover and an inner ring of the water;
+        # a pond on an island is in turn an inner ring of the island
+        filled = unary_union([Polygon(p.exterior) for p in parts])
+        near = [(*elems[k], (old.way if elems[k][0] == 'way' else old.rel)[elems[k][1]][2]) for k in tree.query(filled.buffer(1))
+                if elems[k][2] == 'cover']
+        water_parts, rel_parts = [], []
         for p in parts:
-            write_area(w, p, {'natural': 'water', **REVIEW}); count['water areas'] += 1
+            pieces = ring_ways(w, p.exterior.coords)
+            if not any(Polygon(h).area >= 100 for h in p.interiors) and len(pieces) == 1:
+                water_parts.append((p, [w.way(pieces[0], {'natural': 'water', **REVIEW})])); rel_parts.append(False)
+            else:
+                water_parts.append((p, [w.way(pc, {}) for pc in pieces])); rel_parts.append(True)
+            count['water areas'] += 1
+        islands = []                           # (island, its cover tags)
+        for (p, outer_ids), rel in zip(water_parts, rel_parts):
+            inner_ids = []
+            for h in p.interiors:
+                I = Polygon(h)
+                if I.area < 100: continue
+                inside = [(q, ids) for q, ids in water_parts if q is not p and I.contains(q.representative_point())]
+                ponds = [ids for q, ids in inside if not any(r is not q and Polygon(r.exterior).contains(q.representative_point())
+                                                             for r, _ in inside)]
+                # a model cover way that already outlines the island becomes the ring
+                same = [e for e in near if e[0] == 'way' and e[4] and (e[0], e[1]) not in done and len(old.nodes[e[1]]) >= 4
+                        and old.nodes[e[1]][0] == old.nodes[e[1]][-1] and e[3].symmetric_difference(I).area <= 0.1 * I.area
+                        and e[3].difference(I.buffer(1)).area <= 0.03 * I.area]
+                if same and not ponds:
+                    e = same[0]; inner_ids.append(e[1]); REUSED.add(e[1]); done.add(('way', e[1]))
+                    islands.append((Polygon(old.xy(e[1])).buffer(0), cover_tags(e[5]))); count['islands kept as drawn'] += 1
+                    continue
+                tags = island_cover(I, near, sample)
+                count['islands ' + '='.join(next(iter(tags.items())))] += 1
+                pieces = ring_ways(w, I.exterior.coords)
+                if len(pieces) == 1 and not ponds:
+                    ids = [w.way(pieces[0], {**tags, **REVIEW})]
+                else:
+                    ids = [w.way(pc, {}) for pc in pieces]
+                    w.relation([(x, 'outer') for x in ids] + [(x, 'inner') for pd in ponds for x in pd],
+                               {'type': 'multipolygon', **tags, **REVIEW})
+                    if ponds: count['islands with a pond as inner ring'] += 1
+                inner_ids += ids; islands.append((I, tags))
+            if rel:
+                w.relation([(x, 'outer') for x in outer_ids] + [(x, 'inner') for x in inner_ids], {'type': 'multipolygon', 'natural': 'water', **REVIEW})
+        taken = unary_union([final] + [I for I, _ in islands])
+
+        # what the models drew on the water and on the islands: the islands have their cover now
+        pts = [p.representative_point() for p, _ in water_parts]
+        def holes_with_water(g, me=None, taken_over=None):
+            """g grown into its holes that hold water of this update (the lake becomes the ring). Model land cover mostly
+            in such a hole goes into g (taken_over collects it); buildings and what mappers drew stay out."""
+            add = []
+            for q in getattr(g, 'geoms', [g]):
+                if q.geom_type != 'Polygon': continue
+                for h in q.interiors:
+                    H = Polygon(h)
+                    if not any(H.contains(pt) for pt in pts): continue
+                    others = []
+                    for j in tree.query(H):
+                        e = elems[j]
+                        if e[2] == 'water' or (e[0], e[1]) == me or not e[3].intersects(H): continue
+                        if e[2] == 'cover' and e[4] and e[3].intersection(H).area >= 0.5 * e[3].area:
+                            if taken_over is not None: taken_over.add((e[0], e[1]))
+                            continue
+                        others.append(e[3])
+                    add.append(H.difference(unary_union(others)) if others else H)
+            return unary_union([g] + add).buffer(0) if add else g
+        extra = []
+        for k in tree.query(filled.buffer(1)):
+            e = elems[k]
+            if e[2] == 'water' or not e[4]: continue
+            if e[3].intersects(filled.buffer(1)): extra.append(e)
+            elif e[2] == 'cover' and holes_with_water(e[3], (e[0], e[1])).area > e[3].area + 1: extra.append(e)
+        extra += [e for e in linked if e not in extra]
+        fills, taken_over = {}, set()
+        for kind, i, k, g, _ in extra:
+            if k == 'cover' and (kind, i) not in done:
+                gf = holes_with_water(g, (kind, i), taken_over)
+                if gf.area > g.area + 1: fills[(kind, i)] = gf
+        for kind, i in taken_over - done - set(fills):
+            (del_way if kind == 'way' else del_rel).add(i); done.add((kind, i)); count['cover taken into the land around a lake'] += 1
+        for kind, i, k, g, _ in extra:
+            forced_fill = (kind, i) in fills
+            if forced_fill: g = fills[(kind, i)]
+            if (kind, i) in done: continue
+            t = {**(old.way if kind == 'way' else old.rel)[i][2]}; t.pop('type', None)
+            share = g.intersection(final).area / max(g.area, 1e-6)
+            forced = any(e[0] == kind and e[1] == i for e in linked) or forced_fill
+            if k in ('building', 'square'):
+                if share >= 0.5:
+                    (del_way if kind == 'way' else del_rel).add(i); count[f'{k} deleted'] += 1; done.add((kind, i))
+                continue
+            rest = g.difference(taken).buffer(-0.5).buffer(0.5)
+            if rest.area < max(50, 0.02 * g.area):
+                (del_way if kind == 'way' else del_rel).add(i); done.add((kind, i))
+                count['cover deleted' if share >= 0.5 else 'cover replaced by its island'] += 1
+            elif forced or g.intersection(taken).area > 50:
+                (del_way if kind == 'way' else del_rel).add(i); count['cover cut back'] += 1; done.add((kind, i))
+                # its inner rings that stay (lakes the update does not touch, mapped as shared rings) are kept as they are
+                kept = []
+                if kind == 'relation':
+                    for mk, ref, role in old.members[i]:
+                        if mk == 'way' and role == 'inner' and ref in old.way and ref not in ww and len(old.nodes[ref]) >= 4 \
+                                and old.nodes[ref][0] == old.nodes[ref][-1]:
+                            kept.append((Polygon(old.xy(ref)).buffer(0), [ref]))
+                for q in getattr(rest, 'geoms', [rest]):
+                    if q.geom_type != 'Polygon' or q.area < 20: continue
+                    write_cover(w, q, {**t, **REVIEW}, water_parts + kept, count)
         report.append({'x': round(final.centroid.x), 'y': round(final.centroid.y), 'area_m2': round(final.area),
                        'gain_m2': round(gain.area), 'bounds': [round(v) for v in final.bounds]})
 
@@ -235,7 +355,7 @@ def main():
             t = old.way[ref][2]
             if (not t or set(t) <= {'source', 'ogm:review'}) and member_of[('way', ref)] <= del_rel: del_way.add(ref)
     # ways still in a relation that stays cannot go: they keep their place
-    del_way = {x for x in del_way if member_of[('way', x)] <= del_rel}
+    del_way = {x for x in del_way if member_of[('way', x)] <= del_rel and x not in REUSED}
     used = Counter()
     for x in old.way:
         if x not in del_way:
@@ -260,14 +380,74 @@ def main():
     if a.report: json.dump({'changed': report, 'left_alone': skipped}, open(a.report, 'w'), indent=1)
 
 
-def write_area(w, p, tags):
-    outer = ring_ways(w, p.exterior.coords)
-    if not p.interiors and len(outer) == 1:
+def cover_tags(t):
+    return next(({k: v} for k, v in sorted(COVER) if t.get(k) == v), {})
+
+
+# what the surface model saw on an island, as its land cover
+CLASS_COVER = {3: {'natural': 'scrub'}, 2: {'landuse': 'grass'}, 4: {'natural': 'beach'}}
+
+
+class ClassAt:
+    """The surface model's class at points in game metres, from the window whose core holds them."""
+    def __init__(self, map_dir, cls_dir):
+        self.wins = {(w['X0'], w['Y1']): w['name'] for w in json.load(open(f'{map_dir}/win/windows.json'))}
+        self.dir = f'{map_dir}/{cls_dir}'; self.cache = {}
+
+    def __call__(self, x, y):
+        X0 = -4928.0 + np.floor((x - (-4928.0 + 64)) / 896) * 896
+        Y1 = 10304.0 - np.floor(((10304.0 - 64) - y) / 896) * 896
+        name = self.wins.get((float(X0), float(Y1)))
+        if name is None: return None
+        if name not in self.cache:
+            f = f'{self.dir}/{name}_cls.png'
+            self.cache[name] = cv2.imread(f, cv2.IMREAD_GRAYSCALE) if os.path.exists(f) else None
+        c = self.cache[name]
+        if c is None: return None
+        px, py = int((x - X0) * PX), int((Y1 - y) * PX)
+        return int(c[py, px]) if 0 <= px < 2048 and 0 <= py < 2048 else None
+
+
+def island_cover(I, near, sample):
+    """The island's land cover: the cover already on most of it, else what the model saw there most."""
+    best, area = None, 0.0
+    for kind, i, k, g, _, t in near:
+        x = g.intersection(I).area
+        if x > area: best, area = (kind, i, g, t), x
+    if best is not None and area >= 0.3 * I.area:
+        t = cover_tags(best[3])
+        if t: return t
+    x0, y0, x1, y1 = I.bounds
+    step = max(1.0, np.sqrt(I.area / 400))
+    pi = shapely.prepared.prep(I); votes = Counter()
+    for x in np.arange(x0 + step / 2, x1, step):
+        for y in np.arange(y0 + step / 2, y1, step):
+            if pi.contains(shapely.Point(x, y)):
+                c = sample(x, y)
+                if c in CLASS_COVER: votes[c] += 1
+    return dict(CLASS_COVER[votes.most_common(1)[0][0]]) if votes else {'natural': 'scrub'}
+
+
+REUSED = set()   # old ways a new relation takes over as a ring: they must stay
+
+
+def write_cover(w, q, tags, water_parts, count):
+    """A land cover polygon; a hole that is a lake of the update gets that lake's outline way as its inner ring."""
+    inner = []
+    for h in q.interiors:
+        H = Polygon(h)
+        if H.area < 20: continue
+        lake = next((ids for p, ids in water_parts if abs(Polygon(p.exterior).area - H.area) <= 0.03 * H.area
+                     and H.contains(p.representative_point())), None)
+        if lake is not None:
+            inner += lake; count['inner ring shared with a lake'] += 1
+            REUSED.update(x for x in lake if x > 0)
+        else: inner += [w.way(ids, {}) for ids in ring_ways(w, h.coords)]
+    q = q.simplify(0.25)
+    outer = ring_ways(w, q.exterior.coords)
+    if not inner and len(outer) == 1:
         w.way(outer[0], tags); return
-    mem = [(w.way(ids, {}), 'outer') for ids in outer]
-    for h in p.interiors:
-        mem += [(w.way(ids, {}), 'inner') for ids in ring_ways(w, h.coords)]
-    w.relation(mem, {'type': 'multipolygon', **tags})
+    w.relation([(w.way(ids, {}), 'outer') for ids in outer] + [(x, 'inner') for x in inner], {'type': 'multipolygon', **tags})
 
 
 if __name__ == '__main__':
