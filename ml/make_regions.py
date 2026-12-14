@@ -22,6 +22,12 @@ building, 0 elsewhere), for the surface and building model.
 Several extracts go into one set with --start, so their numbers follow on:
 
     python3 ml/make_regions.py build/ml/socal.pkl build/ml/regions --count 250 --start 300 --min-roads 15
+
+--water picks regions by water instead of roads (a 1 km cell with a
+coastline or at least --min-water of its area under water polygons, roads not
+needed): islands in shallow bays and marsh channels, for the surface model.
+
+    python3 ml/make_regions.py build/ml/glades.pkl build/ml/areas3 --count 150 --start 900 --water --areas
 """
 import argparse, math, os, pickle, sys
 import cv2, numpy as np
@@ -83,14 +89,32 @@ if __name__ == '__main__':
     ap.add_argument('--start', type=int, default=0, help='number of the first region')
     ap.add_argument('--min-roads', type=int, default=40, help='roads a 1 km cell needs to be drawn')
     ap.add_argument('--areas', action='store_true', help='also write the surface classes and building ids')
+    ap.add_argument('--water', action='store_true', help='pick cells by water instead of roads (with --areas)')
+    ap.add_argument('--min-water', type=float, default=0.15, help='share of a cell under water polygons (--water)')
     a = ap.parse_args()
     d = pickle.load(open(a.pkl, 'rb'))
     feats = d['features']; grid = T.index(feats, cell=1024.0)
     os.makedirs(a.out, exist_ok=True)
     rng = np.random.default_rng(a.seed)
     # regions with enough road in them; interchanges weighted three times
-    cells = [c for c, v in grid.items() if sum(1 for i in v if feats[i][0] == 'road') >= a.min_roads]
-    big = [c for c in cells if sum(1 for i in grid[c] if feats[i][0] == 'road' and feats[i][1].get('highway', '').startswith('motorway')) >= 4]
+    if a.water:
+        from shapely.geometry import Polygon, box as sbox
+        def wet(c, v):
+            if any(feats[i][0] == 'coastline' for i in v): return True
+            cell = sbox(c[0] * 1024.0, c[1] * 1024.0, (c[0] + 1) * 1024.0, (c[1] + 1) * 1024.0)
+            area = 0.0
+            for i in v:
+                f = feats[i]
+                ring = f[3] if f[0] == 'water' and f[2] is not None and f[2][0] == f[2][-1] else f[3][0] if f[0] == 'water_mp' else None
+                if ring is None or len(ring) < 3: continue
+                g = Polygon(ring).buffer(0)
+                area += g.intersection(cell).area
+            return area >= a.min_water * cell.area
+        cells = [c for c, v in grid.items() if sum(1 for i in v if feats[i][0] == 'road') >= a.min_roads and wet(c, v)]
+        big = []
+    else:
+        cells = [c for c, v in grid.items() if sum(1 for i in v if feats[i][0] == 'road') >= a.min_roads]
+        big = [c for c in cells if sum(1 for i in grid[c] if feats[i][0] == 'road' and feats[i][1].get('highway', '').startswith('motorway')) >= 4]
     order = list(rng.permutation(len(big + big + cells)))
     pool = big + big + cells
     done, used = 0, set()
@@ -108,7 +132,7 @@ if __name__ == '__main__':
         T.LABELS = {} if a.areas else None
         img, _ = T.render(tf, x0, y0, rng)
         g = graph_of(tf, x0, y0)
-        if len(g) < 50: continue
+        if len(g) < 50 and not a.water: continue
         n = a.start + done
         cv2.imwrite(f'{a.out}/region_{n}_sat.png', img)
         pickle.dump(g, open(f'{a.out}/region_{n}_refine_gt_graph.p', 'wb'))

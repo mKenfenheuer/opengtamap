@@ -28,6 +28,21 @@ Both train on a single GPU (an RTX 3090 is enough) in Docker.
    training run: roads drawn but not labelled, labelled but not drawn, ground
    that looks like a road, carriageways that merged.
 
+Water is drawn the way the GTA map shades it, light along every shore and
+darker further out; it is still one class, water. The surface model also
+learns from the Everglades, the Ten Thousand Islands and Florida Bay
+(`make_regions.py --water` picks cells by water instead of roads), and from
+regions cut from the GTA map itself (`gta_regions.py`): there the map's
+water colour labels the water, mappers' surfaces are drawn in, the old
+model's answer stands elsewhere and doubtful pixels stay unlabelled.
+
+```sh
+python ml/osm_extract.py source/osm/florida-latest.osm.pbf build/ml/glades.pkl --bbox=-81.85,25.05,-80.40,26.10
+python ml/make_regions.py build/ml/glades.pkl build/ml/areas3 --count 150 --start 900 --min-roads 0 --water --areas
+python ml/gta_regions.py build/ml/map map.db build/ml/gta_regions --count 60 --start 5000 --hold=-4336,1308,-3672,1796
+python ml/area_train.py build/ml/areas3 build/ml/areas_run3 --init areas_run2.pt --gta build/ml/gta_regions --gta-share 0.2
+```
+
 ```sh
 python ml/osm_extract.py source/osm/florida-latest.osm.pbf build/ml/miami.pkl --bbox=-80.50,25.40,-80.05,26.40
 python ml/make_regions.py build/ml/miami.pkl build/ml/regions6 --count 400 --areas
@@ -40,6 +55,11 @@ python ml/audit_regions.py build/ml/miami.pkl build/ml/regions6
 in the port with the roads mappers corrected there by hand (changesets 2, 3
 and 6): false and missed roads, false and missed junctions, breaks. A
 training round counts only if it lowers that number.
+
+`area_eval.py WEIGHTS build/ml/map/win --skip build/ml/gta_regions/regions.json`
+measures the surface model on the GTA map windows it did not train on: how
+much of the map's water it finds and how much water it claims where there is
+none, and what it took the missed water for.
 
 ## The whole map
 

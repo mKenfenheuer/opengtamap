@@ -6,10 +6,11 @@
 Every tile is 256 x 256 m at 0.5 m per pixel (512 px), the scale of GTADB
 level 6. The picture imitates the GTA map: light grey streets on mid-grey
 ground with rounded block corners, cream motorways with white edges,
-blue-grey buildings, turquoise water, two greens, sand. Its answer is the
-road network the picture shows, as OSM has it: every drivable road as a line
-in pixel coordinates with its class, simplified to 1.5 px. A model trained
-on these pairs learns to read the road network off the GTA map.
+blue-grey buildings, water light along the shore and darker further out, two
+greens, sand. Its answer is the road network the picture shows, as OSM has
+it: every drivable road as a line in pixel coordinates with its class,
+simplified to 1.5 px. A model trained on these pairs learns to read the road
+network off the GTA map.
 
 Written per tile: NNNNN.jpg and NNNNN.json ({"roads": [{"c": class, "p": [[x, y], ...]}]}).
 """
@@ -28,6 +29,12 @@ BUILD_LINE = (165, 140, 122)
 # the GTA map's buildings come in a standard and a light shade, some paler still
 BUILD_SHADES = ((190, 168, 152), (205, 187, 174), (214, 199, 188))
 WATER = (176, 152, 72)
+# the GTA map shades its water by depth: light along every shore, darker
+# further out (measured on GTADB level 6, BGR). Inland lakes and marsh
+# channels are often light all over.
+WATER_DEEP = ((162, 133, 43), (176, 145, 50), (180, 151, 63), (185, 159, 78), (176, 152, 72))
+WATER_SHALLOW = ((193, 169, 93), (196, 177, 115), (198, 177, 121), (193, 163, 67), (190, 172, 108))
+WATER_MUDDY = (149, 147, 90)
 SAND = (144, 176, 192)
 GREEN = (128, 144, 104)
 GREEN_DARK = (106, 134, 92)    # the GTA map's countryside
@@ -188,6 +195,28 @@ def clip_line(pts, lo=-0.5, hi=SIZE - 0.5):
     return [np.array(p.coords) for p in parts if p.geom_type == 'LineString' and p.length > 3]
 
 
+def shade_water(img, cls, rng):
+    """Recolours the water in the GTA map's depth tones: a light band along the
+    shore that fades into deep water. The band is 0 to 120 m wide, so some
+    tiles show only deep water and some (a narrow channel, a marsh lake) only
+    light water; the light tone is the one the model must not take for ground,
+    roofs or sand."""
+    w = cls == C_WATER
+    if not w.any(): return
+    deep = np.array(WATER_DEEP[rng.integers(len(WATER_DEEP))], np.float32)
+    shallow = np.array(WATER_MUDDY if rng.random() < 0.08 else WATER_SHALLOW[rng.integers(len(WATER_SHALLOW))], np.float32)
+    r = rng.random()
+    band = 0.0 if r < 0.15 else 1e6 if r < 0.35 else float(rng.uniform(8, 120))
+    soft = max(4.0, 0.6 * band) if band < 1e5 else 1.0
+    d = cv2.distanceTransform(w.astype(np.uint8), cv2.DIST_L2, 5) / PX        # metres from the shore
+    t = np.clip((d - band) / soft, 0, 1); t = t * t * (3 - 2 * t)
+    col = shallow * (1 - t[..., None]) + deep * t[..., None]
+    # the GTA map's water is not flat: a slow, faint change in brightness
+    n = cv2.resize(rng.normal(0, 1, (8, 8)).astype(np.float32), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_CUBIC)
+    col += (n * 3)[..., None]
+    img[w] = np.clip(col[w], 0, 255).astype(np.uint8)
+
+
 def render(feats, x0, y0, rng):
     """One tile with its upper-left corner at local metres (x0, y0 + M)."""
     def P(pts):
@@ -242,6 +271,7 @@ def render(feats, x0, y0, rng):
         if f[0] == 'waterway':
             cv2.polylines(img, [np.round(P(f[3])).astype(np.int32)], False, WATER, int(16 * PX), cv2.LINE_AA)
             cv2.polylines(cls, [np.round(P(f[3])).astype(np.int32)], False, C_WATER, int(16 * PX))
+    shade_water(img, cls, rng)
     # paved ground (parking lots, squares, aprons) is drawn in the road colour,
     # and is not road: the model has to learn the difference
     paved_col = jitter(ROAD, 5)

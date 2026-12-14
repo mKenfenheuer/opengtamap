@@ -18,8 +18,10 @@ ROADS = {'motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary
 GREEN = {('leisure', 'park'), ('leisure', 'garden'), ('leisure', 'golf_course'), ('leisure', 'pitch'),
          ('landuse', 'grass'), ('landuse', 'meadow'), ('landuse', 'forest'), ('natural', 'wood'),
          ('natural', 'scrub'), ('natural', 'grassland'), ('natural', 'wetland'), ('landuse', 'recreation_ground'),
-         ('leisure', 'nature_reserve'), ('landuse', 'cemetery'), ('landuse', 'village_green')}
-WOOD = {('landuse', 'forest'), ('natural', 'wood'), ('natural', 'wetland'), ('natural', 'scrub'), ('leisure', 'nature_reserve')}
+         ('landuse', 'cemetery'), ('landuse', 'village_green')}
+# a nature reserve is a boundary, not a land cover: in the Everglades it
+# spans sea, marsh and islands alike, so it is left out
+WOOD = {('landuse', 'forest'), ('natural', 'wood'), ('natural', 'wetland'), ('natural', 'scrub')}
 SAND = {('natural', 'beach'), ('natural', 'sand'), ('leisure', 'golf_course_bunker')}
 WATER = {('natural', 'water'), ('waterway', 'riverbank'), ('landuse', 'reservoir'), ('landuse', 'basin'),
          ('leisure', 'swimming_pool'), ('natural', 'bay')}
