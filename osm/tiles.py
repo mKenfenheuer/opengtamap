@@ -34,7 +34,7 @@ from shapely.ops import linemerge, polygonize, unary_union
 
 MINZOOM, MAXZOOM = 10, 16
 EXTENT = 4096
-SCHEMA = 10                      # bump when the layers change: the cache starts afresh
+SCHEMA = 11                      # bump when the layers change: the cache starts afresh
 R = 6378137.0
 ORIGIN = math.pi * R
 
@@ -134,12 +134,21 @@ KIND_HEIGHT = {'house': 6, 'detached': 6, 'semidetached_house': 6, 'terrace': 7,
                'roof': 4, 'carport': 3, 'church': 15, 'school': 10, 'hospital': 20, 'stadium': 25, 'parking': 12}
 
 
+# structures drawn as buildings even without building=*, with their standard height (metres)
+STRUCTURE_HEIGHT = {'water_tower': 30, 'storage_tank': 10, 'silo': 20, 'gasometer': 30, 'tower': 25}
+
+
+def is_building(t):
+    return 'building' in t and t.get('building') != 'no' or 'building:part' in t or t.get('man_made') in STRUCTURE_HEIGHT
+
+
 def building_height(t, area, props):
     """(height in metres, estimated?) from height=, building:levels= or a standard height."""
     if 'height' in props: return props['height'], False
     if 'levels' in props: return round(props['levels'] * 3.2 + 1, 1), False
     kind = t.get('building') or t.get('building:part')
     if kind in KIND_HEIGHT: return KIND_HEIGHT[kind], True
+    if t.get('man_made') in STRUCTURE_HEIGHT: return STRUCTURE_HEIGHT[t['man_made']], True
     for limit, h in ((80, 4), (300, 7), (1500, 10), (5000, 14)):
         if area < limit: return h, True
     return 18, True
@@ -400,7 +409,7 @@ class Tiles:
             'on_invalid_geometry': mapbox_vector_tile.encoder.on_invalid_geometry_make_valid})
 
     def wanted_way(self, t, z):
-        if 'building' in t or 'building:part' in t: return z >= 14
+        if is_building(t): return z >= 14
         hw = t.get('highway')
         if hw in ROAD: return z >= ROAD_MINZOOM[ROAD[hw]]
         if t.get('railway') in RAIL: return z >= (11 if RAIL[t['railway']] == 'rail' else 13)
@@ -410,7 +419,7 @@ class Tiles:
 
     def area(self, t, poly, z, add, min_area):
         if poly.is_empty or poly.area < min_area: return
-        if 'building' in t and t.get('building') != 'no' or 'building:part' in t:
+        if is_building(t):
             if z < 14: return
             props = {}
             for k in ('height', 'building:levels'):
